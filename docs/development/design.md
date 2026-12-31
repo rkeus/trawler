@@ -240,7 +240,8 @@ With mode `static` or `js` set manually, detection still runs during Analyze for
   - `iframe[src]` (in scope only, treated as a page)
   - `meta[content]` for og:image
   - inline `style` `url()`, `<style>` blocks
-  - `data-src`, `data-srcset`, `data-bg`, `data-background`, `data-image`, `data-lazy`
+  - `frame[src]` and `meta[http-equiv=refresh]` (treated as pages), `[background]` of `body`, `table`, `tr`, `td`, `th`
+  - lazy-load attributes: `data-src`, `data-srcset`, `data-bg`, `data-setbg`, `data-lazy-src`, `data-thumb`, … (full list in `walk-html.ts`)
   - SVG `use[href]`
 - An HTML page sent with status 200 instead of an image, script, stylesheet, font or media file is an error (a hidden "not found" page).
 - When a request fails but a redirect from another URL delivered the same final URL, that content is used.
@@ -296,7 +297,7 @@ Mapping and rewriting run after all downloads finish, because the full URL→pat
 **Known limitations (accepted):**
 - Comments inside a rewritten CSS declaration value are dropped.
 - Case-only path collisions keep the first-seen casing on disk but suffix the later file. The mirror works on Windows and may need care on case-sensitive servers.
-- These are not rewritten: `meta[http-equiv=refresh]`, `form[action]`, `[background]` attributes, `html[manifest]`, SVG `feImage`.
+- These are not rewritten: `form[action]`, `html[manifest]`, SVG `feImage`.
 - A Vite-built static template (raw HTML equals rendered) scores about 0.35, which is hybrid and therefore JS mode. That is safe, just slower.
 - JS files are not rewritten by default. The optional `rewriteJsAbsoluteUrls` setting replaces absolute same-origin string literals only.
 - A site path that maps to `_trawler/…` would clash with Trawler's own folder (very unlikely; not handled).
@@ -426,6 +427,7 @@ Every setting has a default. Only values that differ from the defaults are saved
 | `analyzeRenderPages` | `5` | Analyze in JS mode |
 | `userAgent` | Chromium default | |
 | `respectRobotsTxt` | `true` | |
+| `blockLocalNetwork` | `true` | a public site cannot reach local addresses (section 8); no effect when the start URL is local |
 | `excludePatterns` | `[]` | regex list, matched against the full URL |
 | `extraSeeds` | `[]` | additional start URLs |
 | `rewriteJsAbsoluteUrls` | `false` | |
@@ -485,6 +487,8 @@ Every setting has a default. Only values that differ from the defaults are saved
   - downloads are cancelled
 - Capture windows also block cross-origin navigations (`will-navigate`) and popups.
 - Verification uses its own clean session.
+- **Local network** (`blockLocalNetwork`, `src/main/network-guard.ts`): when the start URL is public, the crawl and verification sessions cancel every request, redirect and WebSocket to a loopback, private or link-local address, by IP or by what the host name resolves to. The preview server is exempt during verification. Blocked references are skipped with a warning.
+  - Limits: names resolved by a proxy cannot be checked, WebRTC is not covered, and a DNS answer could still change between the check and the connection. The user's own browser (Open preview) is not covered.
 - Without a configured user agent, sessions use Chromium's own: the `Electron/…` and app tokens are removed.
 - Headless CLI runs use a throwaway profile (with a pid file, so a running job's profile is never swept), so they never touch the desktop app's profile.
 - The main window runs with `sandbox`, `contextIsolation`, no Node integration, popups denied and navigation blocked. The default session denies all permission requests.

@@ -1,5 +1,6 @@
 import { net, type Session } from 'electron';
-import type { FetchImpl } from '../engine';
+import { FetchError, type FetchImpl } from '../engine';
+import { BLOCKED_ERROR, BLOCKED_MESSAGE } from './network-guard';
 
 const MAX_REDIRECTS = 20;
 const NULL_BODY_STATUS = new Set([101, 103, 204, 205, 304]);
@@ -107,7 +108,7 @@ export function createSessionFetch(ses: Session): FetchImpl {
         }
       });
 
-      request.on('error', fail);
+      request.on('error', (err) => fail(err.message.includes(BLOCKED_ERROR) ? new FetchError(BLOCKED_MESSAGE, url, 'blocked') : err));
       request.end();
     });
 }

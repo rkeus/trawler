@@ -106,6 +106,25 @@ describe('extractHtmlRefs', () => {
     ).toEqual(['https://x.com/i.png?x=1&y=2']);
   });
 
+  it('finds lazy images of common template libraries', () => {
+    const html =
+      '<div data-setbg="img/hero.jpg"></div><img data-lazy-src="l.jpg" data-lazy-srcset="l1.jpg 1x, l2.jpg 2x">' +
+      '<li data-thumb="t.jpg"></li><div data-bgset="b.jpg 800w" data-setbg="#fff"></div>';
+    expect(extractHtmlRefs(html, PAGE).assets.map((a) => a.url)).toEqual(
+      ['img/hero.jpg', 'l.jpg', 'l1.jpg', 'l2.jpg', 't.jpg', 'b.jpg'].map((p) => B + p),
+    );
+  });
+
+  it('finds background attributes, frames and meta refresh', () => {
+    const html = '<body background="bg.gif"><table background="t.gif"><tr><td background="d.gif"></td></tr></table></body>';
+    expect(extractHtmlRefs(html, PAGE).assets.map((a) => a.url)).toEqual(['bg.gif', 't.gif', 'd.gif'].map((p) => B + p));
+    expect(extractHtmlRefs('<frameset><frame src="menu.html"></frameset>', PAGE).pages.map((p) => p.url)).toEqual([B + 'menu.html']);
+    const refresh = (content: string) =>
+      extractHtmlRefs(`<meta http-equiv="Refresh" content="${content}">`, PAGE).pages.map((p) => p.url);
+    for (const c of ['0; url=home.html', '0;URL=\'home.html\'', '3, home.html', '0;home.html']) expect(refresh(c), c).toEqual([B + 'home.html']);
+    for (const c of ['5', '15', '5;', '0;url=', "0;url=''", 'x']) expect(refresh(c), c).toEqual([]);
+  });
+
   it('judges lazy attribute values more precisely', () => {
     const html = '<div data-image="1.25" data-src="v1.25"></div><img data-src="img/photo(1).jpg">';
     expect(extractHtmlRefs(html, PAGE).assets.map((a) => a.url)).toEqual([B + 'img/photo(1).jpg']);

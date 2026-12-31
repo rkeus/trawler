@@ -157,6 +157,7 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
   const tasks: Promise<void>[] = [];
   let outOfScopeRedirects = 0;
   let renderTimeouts = 0;
+  let localBlocked = 0;
   const robotsBlocked = new Set<string>();
   /** files reached only through a link: when they turn out to be a web page, the link simply stays online */
   const linkedFiles = new WeakSet<CrawlRecord>();
@@ -337,6 +338,12 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
         opts.onHalt?.();
       }
       halt.abort();
+      return;
+    }
+    if (err.reason === 'blocked') {
+      rec.skipped = err.message;
+      localBlocked++;
+      emit({ type: 'log', level: 'warn', message: err.message, url: rec.url });
       return;
     }
     rec.error = err.message;
@@ -604,6 +611,9 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
 
   if (outOfScopeRedirects > 0) {
     warnings.push(`${outOfScopeRedirects} link(s) redirect outside the crawl scope; they stay online links.`);
+  }
+  if (localBlocked > 0) {
+    warnings.push(`${localBlocked} address(es) on your local network were not requested (setting "Block the local network").`);
   }
   if (robotsBlocked.size > 0) {
     warnings.push(`robots.txt disallows ${robotsBlocked.size} linked page(s); they were skipped and stay online links.`);

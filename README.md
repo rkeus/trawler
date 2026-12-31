@@ -20,6 +20,7 @@ Trawler is a desktop app that mirrors a website template, static or built by Jav
 - **Analyze first.** A dry run counts pages, assets and external hosts, and recommends settings before anything is written.
 - **Checks its own work.** After a download every page is verified for missing files, and the result opens in a local preview.
 - **Polite to servers.** Adjustable parallelism and delay, `Retry-After` backoff on rate limits, `robots.txt` respected by default.
+- **Keeps your network private.** A public site cannot make Trawler reach your computer, router or other local addresses (local start URLs still work).
 - **Handles bot-protection pages** that a normal browser can pass, using a hidden browser window in the same session.
 - **Recent list and repeat.** Run a past job again with the same settings, open its folder or preview it.
 - **Everything is a setting.** Depth, page limit, timeouts, user agent, excludes and more, each with a safe default.

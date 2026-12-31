@@ -18,12 +18,13 @@ export interface CliRun {
 /**
  * Spawns the real Electron binary on the built main bundle in CLI mode. Run `npm run build:main` first.
  * "--" precedes the arguments (Electron's URL-argument guard on Windows); ELECTRON_RUN_AS_NODE is removed.
+ * `electronArgs`: Chromium switches, e.g. a proxy.
  */
-export function runCli(args: string[], timeoutMs = 150000): Promise<CliRun> {
+export function runCli(args: string[], timeoutMs = 150000, electronArgs: string[] = []): Promise<CliRun> {
   return new Promise((resolve, reject) => {
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
-    const child = spawn(ELECTRON, ['.', '--', '--trawler-cli', ...args], { cwd: ROOT, env });
+    const child = spawn(ELECTRON, [...electronArgs, '.', '--', '--trawler-cli', ...args], { cwd: ROOT, env });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d: Buffer) => (stdout += d.toString()));

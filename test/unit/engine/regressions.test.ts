@@ -199,6 +199,38 @@ describe('crawl failures', () => {
   }
 });
 
+describe('pages reached without a link', () => {
+  it('follows a meta refresh and rewrites it', async () => {
+    const s = await serve({
+      '/s/': page('<meta http-equiv="refresh" content="0; url=/s/en/home.html">'),
+      '/s/en/home.html': page('<div data-setbg="../hero.png"></div>'),
+      '/s/hero.png': png,
+    });
+    const out = await makeTmpDir('reg');
+    await download(`${s.url}/s/`, out);
+    expect(await files(out)).toEqual(['en/home.html', 'hero.png', 'index.html']);
+    expect(await read(out, 'index.html')).toBe('<meta http-equiv="refresh" content="0; url=en/home.html">');
+  });
+});
+
+describe('blocked requests', () => {
+  it('are skipped with a warning, not retried and not counted as errors', async () => {
+    const s = await serve({ '/s/': page('<img src="http://10.0.0.1/x.png">') });
+    let tries = 0;
+    const fetchImpl: JobPorts['fetchImpl'] = async (url, init) => {
+      if (!url.startsWith('http://10.')) return fetch(url, init);
+      tries++;
+      throw new FetchError('Blocked', url, 'blocked');
+    };
+    const out = await makeTmpDir('reg');
+    const { result } = await download(`${s.url}/s/`, out, { retries: 2 }, {}, { fetchImpl });
+    expect(tries).toBe(1);
+    expect(result.status).toBe('done');
+    expect(result.warnings.join(' ')).toContain('1 address(es) on your local network');
+    expect(await read(out, 'index.html')).toContain('src="http://10.0.0.1/x.png"');
+  });
+});
+
 describe('JS mode', () => {
   const rendered = (url: string, over: Partial<CaptureResult> = {}): CaptureResult => ({
     url, finalUrl: url, status: 200, contentType: HTML, html: '<div id="app"></div>', renderedHtml: '', resources: [], dataRequests: 0, failed: [], ...over,

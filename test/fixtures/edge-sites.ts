@@ -37,6 +37,22 @@ export function edgeSites(origin: string): Routes {
     },
     '/q/api/items': { type: 'application/json', body: '{"name":"pic"}' },
     '/q/img/pic.png': { type: 'image/png', body: PNG_1X1 },
+    '/r/': { type: HTML, body: '<!doctype html><html><head><meta http-equiv="refresh" content="0; url=home.html"></head><body>Moving</body></html>' },
+    '/r/home.html': { type: HTML, body: '<!doctype html><html><body>Real home</body></html>' },
+    // served as http://public.test through the proxy; everything under /lan/ stands for the local network
+    '/p/': {
+      type: HTML,
+      body:
+        `<!doctype html><html><body><img src="${origin}/lan/img.png"><img src="/p/go.png">` +
+        `<img src="http://intranet.test:${new URL(origin).port}/lan/named.png"><iframe src="${origin}/lan/frame.html"></iframe>` +
+        `<script>fetch('${origin}/lan/data.json').catch(() => {});</script></body></html>`,
+    },
+    '/p/go.png': { location: `${origin}/lan/redirected.png` },
+    '/lan/img.png': { type: 'image/png', body: PNG_1X1 },
+    '/lan/redirected.png': { type: 'image/png', body: PNG_1X1 },
+    '/lan/named.png': { type: 'image/png', body: PNG_1X1 },
+    '/lan/frame.html': { type: HTML, body: 'router' },
+    '/lan/data.json': { type: 'application/json', body: '{}' },
     // a header carrying raw UTF-8 bytes (Node writes latin1 strings byte-for-byte)
     '/u/': { type: HTML, body: '<!doctype html><html><body><img src="/u/clanica.png"></body></html>' },
     '/u/clanica.png': {

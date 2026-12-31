@@ -30,6 +30,7 @@ describe('resolveSettings', () => {
       analyzeRenderPages: 5,
       userAgent: '',
       respectRobotsTxt: true,
+      blockLocalNetwork: true,
       excludePatterns: [],
       extraSeeds: [],
       rewriteJsAbsoluteUrls: false,

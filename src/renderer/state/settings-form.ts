@@ -43,6 +43,7 @@ export const FIELDS: readonly FieldSpec[] = [
   { key: 'memoryBodyLimitBytes', label: 'Largest body kept in memory (bytes)', kind: 'int', group: 'download' },
   { key: 'userAgent', label: 'User agent', kind: 'text', group: 'download', placeholder: 'Chromium default' },
   { key: 'respectRobotsTxt', label: 'Respect robots.txt', kind: 'bool', group: 'download' },
+  { key: 'blockLocalNetwork', label: 'Block the local network', kind: 'bool', group: 'download' },
   { key: 'rewriteJsAbsoluteUrls', label: 'Rewrite absolute URLs in JS', kind: 'bool', group: 'download' },
   { key: 'verifyAfterDownload', label: 'Verify after download', kind: 'bool', group: 'download' },
   { key: 'nonEmptyFolder', label: 'Folder not empty', kind: 'select', group: 'download', options: FOLDER_OPTIONS },

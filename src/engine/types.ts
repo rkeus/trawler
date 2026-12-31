@@ -20,7 +20,8 @@ export interface FetchedResource {
   spilledBlobId?: string;
 }
 
-export type FetchFailureReason = 'http' | 'network' | 'timeout' | 'aborted' | 'challenge';
+/** 'blocked': Trawler itself refused the request (local network) */
+export type FetchFailureReason = 'http' | 'network' | 'timeout' | 'aborted' | 'challenge' | 'blocked';
 
 export class FetchError extends Error {
   constructor(

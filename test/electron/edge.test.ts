@@ -87,4 +87,43 @@ describe('Electron runtime edge cases', () => {
     expect(s.result.verify.missing).toHaveLength(1);
     expect(s.result.verify.missing[0]).toMatchObject({ status: 404 });
   });
+
+  it('follows a meta refresh start page in JS mode', async () => {
+    const out = await makeTmpDir('edge');
+    const r = await runCli(['--url', `${edge.url}/r/`, '--out', out, '--mode', 'js', '--settings', fast]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.result.status).toBe('done');
+    expect(await read(out, 'index.html')).toContain('url=home.html');
+    expect(await read(out, 'home.html')).toContain('Real home');
+  });
+
+  // the fixture server also acts as an HTTP proxy, so it can serve a "public" host; local addresses bypass the proxy
+  describe('a public site that points to the local network', () => {
+    const secrets = ['/lan/img.png', '/lan/data.json', '/lan/redirected.png', '/lan/named.png', '/lan/frame.html'];
+    const publicSite = async (mode: string, settings: object = {}) => {
+      const out = await makeTmpDir('edge');
+      const from = edge.requests.length;
+      const r = await runCli(
+        ['--url', 'http://public.test/p/', '--out', out, '--mode', mode, '--settings', JSON.stringify({ retries: 0, respectRobotsTxt: false, ...settings })],
+        undefined,
+        [`--proxy-server=${edge.url}`, '--proxy-bypass-list=intranet.test', '--host-resolver-rules=MAP intranet.test 127.0.0.1'],
+      );
+      return { r, reached: secrets.filter((p) => edge.requests.slice(from).includes(p)) };
+    };
+
+    it('is not let through by requests, redirects, host names or scripts', async () => {
+      for (const mode of ['static', 'js']) {
+        const { r, reached } = await publicSite(mode);
+        expect(r.code, r.stderr).toBe(0);
+        expect(r.result.status, r.stderr).toBe('done');
+        expect(reached).toEqual([]);
+        expect(r.result.warnings.join(' ')).toContain('on your local network');
+        expect(r.result.verify).toMatchObject({ pagesOk: 1, missing: [] });
+      }
+    });
+
+    it('reaches it when the block is switched off', async () => {
+      expect((await publicSite('js', { blockLocalNetwork: false })).reached.sort()).toEqual([...secrets].sort());
+    });
+  });
 });

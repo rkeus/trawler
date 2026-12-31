@@ -170,6 +170,7 @@ export function createFetcher(opts: FetcherOptions): Fetcher {
     if (ctl.signal.aborted && ctl.signal.reason instanceof TimeoutReason) {
       return new FetchError(`Timed out: ${ctl.signal.reason.message}`, url, 'timeout');
     }
+    if (err instanceof FetchError && err.reason === 'blocked') return err;
     return new FetchError(`Network error: ${(err as Error)?.message ?? String(err)}`, url, 'network');
   };
 
@@ -211,7 +212,7 @@ export function createFetcher(opts: FetcherOptions): Fetcher {
         } catch (err) {
           clearTimeout(headerTimer);
           const e = classify(url, ctl, err);
-          if (e.reason === 'aborted' || attempt >= opts.retries) throw e;
+          if (e.reason === 'aborted' || e.reason === 'blocked' || attempt >= opts.retries) throw e;
           wait = backoffMs(attempt + 1);
           continue;
         }

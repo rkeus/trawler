@@ -16,7 +16,7 @@ export async function runCli(args: CliArgs): Promise<number> {
   const { settings, warnings } = resolveSettings({ ...(args.settings ?? {}), ...(args.mode ? { mode: args.mode } : {}) });
   for (const w of warnings) await writeLine(process.stderr, `warning: ${w}`);
 
-  const electron = createElectronPorts(settings);
+  const electron = createElectronPorts(settings, args.url);
   const abort = new AbortController();
   process.once('SIGINT', () => abort.abort());
   try {

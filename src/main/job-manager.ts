@@ -31,7 +31,7 @@ export interface PortsHandle {
 export interface JobManagerDeps {
   /** the saved settings (a fresh copy on every call) */
   settings: () => Settings;
-  createPorts: (settings: Settings) => PortsHandle | Promise<PortsHandle>;
+  createPorts: (settings: Settings, seedUrl: string) => PortsHandle | Promise<PortsHandle>;
   /** stores a finished job; returns the stored entry, or undefined when history is off */
   record: (entry: HistoryEntry, settings: Settings) => Promise<HistoryEntry | undefined>;
   onEvent: (msg: JobEventMessage) => void;
@@ -220,7 +220,7 @@ export class JobManager {
     let handle: PortsHandle | undefined;
     let result: JobResult;
     try {
-      handle = await this.deps.createPorts(settings);
+      handle = await this.deps.createPorts(settings, request.seedUrl);
       const base = handle.ports;
       const decorate = plan.decorate;
       const ports: JobPorts = decorate

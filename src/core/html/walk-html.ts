@@ -24,7 +24,7 @@ export interface HtmlRefSite {
 /** string → replace, null → remove the attribute (used for <base href> and integrity), undefined → leave */
 export type HtmlVisitor = (site: HtmlRefSite) => string | null | undefined;
 
-type AttrMode = 'url' | 'srcset' | 'style' | 'lazy';
+type AttrMode = 'url' | 'srcset' | 'style' | 'lazy' | 'refresh';
 
 interface AttrSite {
   attr: string;
@@ -55,8 +55,19 @@ const LAZY_URL_ATTRS = [
   'data-image',
   'data-lazy',
   'data-original',
+  'data-setbg',
+  'data-bg-image',
+  'data-bg-img',
+  'data-image-src',
+  'data-img',
+  'data-img-src',
+  'data-lazy-src',
+  'data-lazyload',
+  'data-poster',
+  'data-thumb',
+  'data-zoom-image',
 ];
-const LAZY_SRCSET_ATTRS = ['data-srcset'];
+const LAZY_SRCSET_ATTRS = ['data-srcset', 'data-lazy-srcset', 'data-bgset'];
 const ICON_RELS = ['icon', 'apple-touch-icon', 'apple-touch-icon-precomposed', 'mask-icon'];
 const META_IMAGE_KEYS = ['og:image', 'og:image:url', 'og:image:secure_url', 'twitter:image', 'msapplication-tileimage'];
 
@@ -146,13 +157,22 @@ function attrSites(el: Element): AttrSite[] {
       if ((getAttr(el, 'type') ?? '').toLowerCase() === 'image') add('src', 'asset', 'image');
       break;
     case 'iframe':
+    case 'frame':
       add('src', 'page', null);
       break;
     case 'a':
     case 'area':
       add('href', 'page', null);
       break;
+    case 'body':
+    case 'table':
+    case 'tr':
+    case 'td':
+    case 'th':
+      add('background', 'asset', 'image');
+      break;
     case 'meta': {
+      if ((getAttr(el, 'http-equiv') ?? '').trim().toLowerCase() === 'refresh') add('content', 'page', null, 'refresh');
       const key = (getAttr(el, 'property') ?? getAttr(el, 'name') ?? '').toLowerCase();
       if (META_IMAGE_KEYS.includes(key)) add('content', 'asset', 'image');
       break;
@@ -207,6 +227,13 @@ function rewriteAttrValue(value: string, site: AttrSite, tag: string, visit: Htm
       const r = visit({ raw, role: 'asset', kindHint: site.kind, source: 'html-attr', ...where });
       if (typeof r !== 'string' || r === raw) return undefined;
       return m ? `url("${r}")` : r;
+    }
+    case 'refresh': {
+      // "0; url=home.html", the URL optionally quoted; a bare number only reloads the page
+      const m = /^(\s*[\d.]+\s*[;,\s]\s*(?:url\s*=\s*)?)(["']?)(.+?)\2\s*$/i.exec(value);
+      if (!m || /^(?:url\s*=|['"])/i.test(m[3]!)) return undefined; // no URL, or an empty one
+      const r = visit({ raw: m[3]!, role: 'page', kindHint: null, source: 'html-attr', ...where });
+      return typeof r === 'string' && r !== m[3] ? `${m[1]}${m[2]}${r}${m[2]}` : undefined;
     }
     case 'srcset': {
       const candidates = parseSrcset(value);
