@@ -77,6 +77,24 @@ export async function removeStaleFiles(dir: string, previous: Manifest, keep: It
   return { removed, failed };
 }
 
+export interface StaleCheck {
+  /** URLs whose request failed without the server saying the file is gone (anything but 404/410) */
+  failedUrls: ReadonlySet<string>;
+  /** one of those was a page or stylesheet, so the files it refers to are unknown this time */
+  incomplete: boolean;
+}
+
+/**
+ * Files of the previous mirror that must survive an "overwrite" although this run did not produce them, because
+ * the server failed rather than because they are gone.
+ */
+export function filesToProtect(previous: Manifest, check: StaleCheck): PlacedFile[] {
+  if (check.incomplete) return previous.files;
+  return previous.files.filter(
+    (f) => check.failedUrls.has(f.url) || (Array.isArray(f.aliases) && f.aliases.some((a) => check.failedUrls.has(a))),
+  );
+}
+
 /** Files of a previous mirror that stay in the folder (merge, or a cancelled/failed run) remain tracked. */
 export function mergeFileLists(previous: Manifest | undefined, current: PlacedFile[]): PlacedFile[] {
   if (!previous) return current;

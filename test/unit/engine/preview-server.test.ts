@@ -56,6 +56,30 @@ describe('preview server', () => {
   });
 });
 
+describe('preview server ranges', () => {
+  const range = (value: string) => fetch(`${preview.origin}/html/img/my%20photo.png`, { headers: { range: value } });
+
+  it('serves byte ranges (video seeking)', async () => {
+    for (const [value, text, header] of [['bytes=1-1', 'N', 'bytes 1-1/3'], ['bytes=1-', 'NG', 'bytes 1-2/3'], ['bytes=-1', 'G', 'bytes 2-2/3'], ['bytes=0-99', 'PNG', 'bytes 0-2/3']]) {
+      const r = await range(value!);
+      expect([r.status, await r.text(), r.headers.get('content-range')]).toEqual([206, text, header]);
+    }
+    expect((await range('bytes=3-')).status).toBe(416);
+    expect((await range('bytes=x')).status).toBe(200);
+  });
+
+  it('never serves _trawler or files outside the folder through manifest paths', async () => {
+    const files = ['_trawler/manifest.json', '../secret'].map((p, i) => ({ url: `https://x.com/html/f${i}.json`, aliases: [], path: p }));
+    const p = await startPreviewServer({ root: dir, basePath: '/html/', seedUrl: 'https://x.com/html/', files });
+    try {
+      expect((await fetch(`${p.url}f0.json`)).status).toBe(404);
+      expect((await fetch(`${p.url}f1.json`)).status).toBe(404);
+    } finally {
+      await p.close();
+    }
+  });
+});
+
 describe('preview server with an encoded base path', () => {
   it('serves under a base path that contains percent-encoded characters', async () => {
     const dir2 = await makeTmpDir('prev2');

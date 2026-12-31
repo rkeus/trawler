@@ -18,7 +18,12 @@ export class PreviewManager {
       const manifest = await readManifest(dir);
       if (!manifest) throw new Error('This folder has no Trawler download (_trawler/manifest.json is missing).');
       await this.close();
-      this.server = await startPreviewServer({ root: dir, basePath: manifest.basePath || '/' });
+      this.server = await startPreviewServer({
+        root: dir,
+        basePath: manifest.basePath || '/',
+        files: manifest.files,
+        ...(manifest.seedUrl ? { seedUrl: manifest.seedUrl } : {}),
+      });
       this.info = { url: this.server.url, outputDir: dir };
       return { ...this.info };
     });

@@ -193,14 +193,16 @@ With mode `static` or `js` set manually, detection still runs during Analyze for
   - A link that serves a file (non-HTML content type) is kept as an asset, as in static mode.
   - Captured bodies above `memoryBodyLimitBytes` are not adopted. The crawl fetches them with streaming if they are referenced.
   - When analyzing in JS mode, only the first `analyzeRenderPages` pages are rendered. The rest are fetched statically.
+  - Temporary render failures (network, timeout, 408, 429, 5xx) are retried with `retries` and the same backoff as requests; 429 and 503 also lower the number of parallel windows. `requestDelayMs` spaces render starts too.
   - Render tasks use their own pool (renderConcurrency) and do not hold fetch slots. A reused start-page render counts toward analyzeRenderPages.
 - **Link filter:**
   - in scope (4.1)
   - looks like a page: no extension, or `.html`, `.htm`, `.php`, `.asp`, `.aspx`
   - not `mailto:`, `tel:`, `javascript:`, `data:`, or a fragment-only link
   - not matching an exclude pattern
-  - allowed by `robots.txt` (if enabled)
+  - allowed by `robots.txt` (if enabled); skipped pages are counted in one warning
   - depth ≤ `maxDepth`, total pages ≤ `maxPages`
+- **Linked files:** a link to a same-host file with a known asset extension or `.pdf` (a lightbox image, a brochure) is downloaded like an asset, also outside the base path. Exclude patterns and `robots.txt` apply. Archives and installers stay online links, and so does a link that turns out to serve a web page.
 - **Normalization:** lowercase the host, strip the fragment, drop default ports, resolve `..`, keep the query string (pages with different queries are different pages).
 - Redirects: the final URL is used for mapping. The original URL is recorded as an alias in the manifest.
 - A page link that redirects outside the scope is skipped (it stays an online link) and counted in one warning, not as an error. An asset that redirects to an external host is skipped when `downloadExternal` is off.
@@ -238,8 +240,11 @@ With mode `static` or `js` set manually, detection still runs during Analyze for
   - `iframe[src]` (in scope only, treated as a page)
   - `meta[content]` for og:image
   - inline `style` `url()`, `<style>` blocks
-  - `data-src`, `data-srcset`, `data-bg`, `data-background`, `data-image`, `data-lazy`
+  - `frame[src]` and `meta[http-equiv=refresh]` (treated as pages), `[background]` of `body`, `table`, `tr`, `td`, `th`
+  - lazy-load attributes: `data-src`, `data-srcset`, `data-bg`, `data-setbg`, `data-lazy-src`, `data-thumb`, … (full list in `walk-html.ts`)
   - SVG `use[href]`
+- An HTML page sent with status 200 instead of an image, script, stylesheet, font or media file is an error (a hidden "not found" page).
+- When a request fails but a redirect from another URL delivered the same final URL, that content is used.
 - Vendor directory names come from the host, sanitized like any path segment: `[::1]:8080` → `[__1]_8080`, `nul.example.com` → `nul_.example.com`, and a trailing dot is stripped.
 - **External hosts:**
   - `downloadExternal = true` (default): download to `vendor/<host>/<path>`.
@@ -284,24 +289,26 @@ Mapping and rewriting run after all downloads finish, because the full URL→pat
   - CSS from `load-styles.php` → `load-styles.css`
   - JS from `app.min` → `app.min.js`
 - **CSS escapes** (`\(`, `\28 `) are decoded before resolving. Rewritten values are always written as double-quoted, escaped CSS strings.
+- **`integrity`** is removed from a `link` or `script` whose file is local (rewriting changes the bytes, so the browser would refuse it) and kept when the file stays online.
+- **`/` and `/index.html`** with the same content are saved once; the second is an alias.
 - **Redirects:** the finalizer maps the final URL, then registers the original URL as an alias of it.
 - **Mapping order:** "first claim wins", so the finalizer maps URLs in a sorted order to keep names stable across runs.
 
 **Known limitations (accepted):**
 - Comments inside a rewritten CSS declaration value are dropped.
 - Case-only path collisions keep the first-seen casing on disk but suffix the later file. The mirror works on Windows and may need care on case-sensitive servers.
-- These are not rewritten: `meta[http-equiv=refresh]`, `form[action]`, `[background]` attributes, `html[manifest]`, SVG `feImage`.
+- These are not rewritten: `form[action]`, `html[manifest]`, SVG `feImage`.
 - A Vite-built static template (raw HTML equals rendered) scores about 0.35, which is hybrid and therefore JS mode. That is safe, just slower.
 - JS files are not rewritten by default. The optional `rewriteJsAbsoluteUrls` setting replaces absolute same-origin string literals only.
 - A site path that maps to `_trawler/…` would clash with Trawler's own folder (very unlikely; not handled).
 - UTF-16 encoded HTML/CSS is treated as binary-safe latin1; rewriting may corrupt it (rare).
-- Under `overwrite`, an old *directory* where the new mirror needs a *file* is not cleared; that file fails to be placed (rare).
+- A file or directory already in the output folder that blocks a new path is kept; the new file gets a suffix or moves to `_misc/` (rare).
 - Resources loaded only by JavaScript whose bodies exceed `memoryBodyLimitBytes` are not saved unless also referenced in HTML/CSS.
 - In JS mode, an extensionless or server-script link to a PDF takes up to `renderTimeoutMs` before it is recognized as a file (the PDF viewer delays the document response); the file is still saved correctly.
 
 ### 4.6 Writing
 - Output folder policy when the folder is not empty: `ask` (default) → the UI asks: overwrite / merge / cancel. Other values: `overwrite`, `merge`, `fail`.
-  - `overwrite` deletes only the files listed in a previous Trawler manifest in that folder that the new mirror did not reuse. It does this **only after the new download succeeded** (status `done` or `done_with_errors`). It never deletes unknown files. A failed or cancelled run deletes nothing, and the previous files stay tracked in the new manifest.
+  - `overwrite` deletes only the files listed in a previous Trawler manifest in that folder that the new mirror did not reuse. It does this **only after the new download succeeded** (status `done` or `done_with_errors`). It never deletes unknown files. A previous file whose request failed with anything but 404 or 410 is kept; if a page or stylesheet failed that way, every previous file is kept, because its assets are unknown. A warning says how many were kept. A failed or cancelled run deletes nothing, and the previous files stay tracked in the new manifest.
   - `merge` keeps everything (new files replace same-named ones) and keeps the previous mirror's files tracked in the new manifest.
   - The start URL is loaded **before** the output folder is touched.
   - `fail` refuses a non-empty folder.
@@ -337,7 +344,7 @@ Mapping and rewriting run after all downloads finish, because the full URL→pat
   - external hosts with counts
   - warnings: bot protection, `robots.txt` disallows, iframes, map or embed widgets, page limit reached, resources likely loaded on interaction
   - recommended settings, e.g. "JS mode, renderTimeout 20 s"
-- The pages and stylesheets an analysis fetched stay in memory, up to `analysisCacheMaxBytes`. The next download of the same start URL reuses them once, so they are not fetched twice. Conditions: the same user agent, and a start within `analysisCacheTtlMs`. Bodies spilled to disk are not kept. A new analysis replaces the cache, and a download frees it. In JS mode pages are still rendered again; only static fetches are reused.
+- The pages and stylesheets an analysis fetched stay in memory, up to `analysisCacheMaxBytes`. The next download of the same start URL (as typed, or after its redirects) reuses them once, so they are not fetched twice. Conditions: the same user agent, and a start within `analysisCacheTtlMs`. Bodies spilled to disk are not kept. A new analysis replaces the cache, and a download frees it. In JS mode pages are still rendered again; only static fetches are reused.
 
 ### 4.8 Verification (`verifyAfterDownload`, default on)
 - Start `preview-server` on the output folder.
@@ -346,8 +353,10 @@ Mapping and rewriting run after all downloads finish, because the full URL→pat
 
 ### 4.9 Preview
 - `preview-server` serves the folder at `http://127.0.0.1:<port><basePath>`, so root-absolute URLs in JS keep working.
-- Unknown paths without an extension fall back to the nearest `index.html` (SPA routing).
-- Binds to `127.0.0.1` only. It stops when the app quits or on **Stop preview**.
+- A request for an original URL whose file was saved under another name (`api/items?page=2` → `api/items.__q-….json`) is answered through the manifest.
+- Unknown paths without an extension fall back to the nearest `index.html` (SPA routing), for navigations only: a script's `fetch()` gets a 404, so the verification notices missing data.
+- Single byte ranges are supported (seeking in video and audio).
+- Binds to `127.0.0.1` only. It stops when the app quits or on **Stop preview** in the status bar.
 
 ---
 
@@ -418,6 +427,7 @@ Every setting has a default. Only values that differ from the defaults are saved
 | `analyzeRenderPages` | `5` | Analyze in JS mode |
 | `userAgent` | Chromium default | |
 | `respectRobotsTxt` | `true` | |
+| `blockLocalNetwork` | `true` | a public site cannot reach local addresses (section 8); no effect when the start URL is local |
 | `excludePatterns` | `[]` | regex list, matched against the full URL |
 | `extraSeeds` | `[]` | additional start URLs |
 | `rewriteJsAbsoluteUrls` | `false` | |
@@ -477,6 +487,8 @@ Every setting has a default. Only values that differ from the defaults are saved
   - downloads are cancelled
 - Capture windows also block cross-origin navigations (`will-navigate`) and popups.
 - Verification uses its own clean session.
+- **Local network** (`blockLocalNetwork`, `src/main/network-guard.ts`): when the start URL is public, the crawl and verification sessions cancel every request, redirect and WebSocket to a loopback, private or link-local address, by IP or by what the host name resolves to. The preview server is exempt during verification. Blocked references are skipped with a warning.
+  - Limits: names resolved by a proxy cannot be checked, WebRTC is not covered, and a DNS answer could still change between the check and the connection. The user's own browser (Open preview) is not covered.
 - Without a configured user agent, sessions use Chromium's own: the `Electron/…` and app tokens are removed.
 - Headless CLI runs use a throwaway profile (with a pid file, so a running job's profile is never swept), so they never touch the desktop app's profile.
 - The main window runs with `sandbox`, `contextIsolation`, no Node integration, popups denied and navigation blocked. The default session denies all permission requests.

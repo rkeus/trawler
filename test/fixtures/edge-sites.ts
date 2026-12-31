@@ -1,4 +1,4 @@
-import type { Routes } from '../helpers/fixture-server';
+import { PNG_1X1, type Routes } from '../helpers/fixture-server';
 
 const HTML = 'text/html; charset=utf-8';
 
@@ -28,6 +28,31 @@ export function edgeSites(origin: string): Routes {
         "<!doctype html><html><body><h1>Beacons</h1><script>navigator.sendBeacon('/b/collect', 'x');" +
         "fetch('/b/api/save', { method: 'POST', body: '{}' });</script></body></html>",
     },
+    // a script that reads extensionless API URLs with a query, and a stylesheet whose hash no longer matches once rewritten
+    '/q/': {
+      type: HTML,
+      body:
+        "<!doctype html><html><body><div id=\"app\"></div><script>fetch('api/items?page=1').then((r) => r.json())" +
+        ".then((d) => { const i = new Image(); i.src = 'img/' + d.name + '.png'; document.body.append(i); });</script></body></html>",
+    },
+    '/q/api/items': { type: 'application/json', body: '{"name":"pic"}' },
+    '/q/img/pic.png': { type: 'image/png', body: PNG_1X1 },
+    '/r/': { type: HTML, body: '<!doctype html><html><head><meta http-equiv="refresh" content="0; url=home.html"></head><body>Moving</body></html>' },
+    '/r/home.html': { type: HTML, body: '<!doctype html><html><body>Real home</body></html>' },
+    // served as http://public.test through the proxy; everything under /lan/ stands for the local network
+    '/p/': {
+      type: HTML,
+      body:
+        `<!doctype html><html><body><img src="${origin}/lan/img.png"><img src="/p/go.png">` +
+        `<img src="http://intranet.test:${new URL(origin).port}/lan/named.png"><iframe src="${origin}/lan/frame.html"></iframe>` +
+        `<script>fetch('${origin}/lan/data.json').catch(() => {});</script></body></html>`,
+    },
+    '/p/go.png': { location: `${origin}/lan/redirected.png` },
+    '/lan/img.png': { type: 'image/png', body: PNG_1X1 },
+    '/lan/redirected.png': { type: 'image/png', body: PNG_1X1 },
+    '/lan/named.png': { type: 'image/png', body: PNG_1X1 },
+    '/lan/frame.html': { type: HTML, body: 'router' },
+    '/lan/data.json': { type: 'application/json', body: '{}' },
     // a header carrying raw UTF-8 bytes (Node writes latin1 strings byte-for-byte)
     '/u/': { type: HTML, body: '<!doctype html><html><body><img src="/u/clanica.png"></body></html>' },
     '/u/clanica.png': {

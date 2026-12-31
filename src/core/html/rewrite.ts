@@ -18,6 +18,7 @@ export interface RewriteHtmlOptions {
  * downloaded). Lazy-load attributes are only rewritten when downloaded.
  * <base href>: kept with a relative href when its directory is local (refs then become relative to that
  * directory), otherwise removed (refs become page-relative).
+ * integrity: removed when the file it protects is local, kept when the file stays online.
  */
 export function rewriteHtml(
   html: string,
@@ -38,6 +39,11 @@ export function rewriteHtml(
       // a virtual file inside the base directory: relativeHref() then computes paths from that directory
       fromPath = localDir === '' ? '__base__' : `${localDir}/__base__`;
       return relativeDirHref(pageLocalPath, localDir);
+    }
+    if (site.role === 'integrity') {
+      // the local file may differ from the served bytes (rewritten URLs, UTF-8): the browser would refuse it
+      const abs = site.raw.trim() === '' ? null : normalizeUrl(site.raw, base);
+      return abs && resolveLocal(abs) !== undefined ? null : undefined;
     }
     if (site.optional) {
       const abs = normalizeUrl(site.raw.trim(), base);

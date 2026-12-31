@@ -10,6 +10,11 @@ export interface UrlMapperOptions {
   rootPath: string;
   /** relative paths longer than this move to _misc/ (default 180) */
   maxRelativeLength?: number;
+  /**
+   * What already sits at a relative path in the output folder and will stay there (e.g. a user's file under "merge").
+   * A file cannot serve as a directory and a directory cannot be overwritten by a file, so such paths are avoided.
+   */
+  onDisk?: (relPath: string) => 'file' | 'dir' | undefined;
 }
 
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
@@ -53,6 +58,7 @@ export class UrlMapper {
   private readonly protocol: string;
   private readonly rootPath: string;
   private readonly maxLen: number;
+  private readonly onDisk: (relPath: string) => 'file' | 'dir' | undefined;
 
   constructor(opts: UrlMapperOptions) {
     const origin = new URL(opts.origin);
@@ -60,6 +66,7 @@ export class UrlMapper {
     this.protocol = origin.protocol;
     this.rootPath = opts.rootPath.endsWith('/') ? opts.rootPath : `${opts.rootPath}/`;
     this.maxLen = opts.maxRelativeLength ?? 180;
+    this.onDisk = opts.onDisk ?? (() => undefined);
   }
 
   /** Local path for a mapped URL, following redirect aliases. */
@@ -99,7 +106,7 @@ export class UrlMapper {
     if (rel === '') return '';
     const local = rel.split('/').map(safeDecode).map(sanitizeSegment).join('/');
     // if a file already holds this path (e.g. "/docs" saved as file "docs"), it cannot serve as a directory
-    return this.files.has(local.toLowerCase()) ? undefined : local;
+    return this.files.has(local.toLowerCase()) || this.onDisk(local) === 'file' ? undefined : local;
   }
 
   map(url: string, contentType?: string): string {
@@ -171,13 +178,14 @@ export class UrlMapper {
 
   private isTaken(p: string): boolean {
     const k = p.toLowerCase();
-    return this.files.has(k) || this.dirs.has(k);
+    return this.files.has(k) || this.dirs.has(k) || this.onDisk(p) === 'dir';
   }
 
   private ancestorIsFile(p: string): boolean {
-    const parts = p.toLowerCase().split('/');
+    const parts = p.split('/');
     for (let i = 1; i < parts.length; i++) {
-      if (this.files.has(parts.slice(0, i).join('/'))) return true;
+      const ancestor = parts.slice(0, i).join('/');
+      if (this.files.has(ancestor.toLowerCase()) || this.onDisk(ancestor) === 'file') return true;
     }
     return false;
   }

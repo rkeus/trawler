@@ -8,6 +8,7 @@ export { detectArchitecture, type ArchitectureResult } from './detect-architectu
 export { createFetcher, backoffMs, parseRetryAfter, type FetcherOptions } from './fetcher';
 export { FetchCache } from './fetch-cache';
 export { BlobStore, type BlobWriter } from './blob-store';
+export { createLocalNetworkGuard, isLocalAddress, type LocalNetworkGuardOptions } from './local-network';
 export { loadRobots } from './robots-loader';
 export { crawl, resolveSeed, SeedError, type CrawlOptions, type CrawlRecord, type CrawlResult, type ResolvedSeed } from './crawl';
 export { rewriteJsAbsoluteUrls } from './rewrite-js';

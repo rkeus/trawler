@@ -5,6 +5,7 @@ import type {
   HistoryEntry,
   JobEventMessage,
   JobFinishedMessage,
+  PreviewInfo,
   RunningJob,
   SettingsSnapshot,
   StartJobResponse,
@@ -30,6 +31,8 @@ export type Action =
   | { type: 'job-event'; msg: JobEventMessage; at: number }
   | { type: 'job-finished'; msg: JobFinishedMessage }
   | { type: 'navigate'; screen: Screen }
+  | { type: 'start-draft'; draft: Partial<Model['startDraft']> }
+  | { type: 'preview'; info: PreviewInfo | null }
   | { type: 'dismiss-finished' }
   | { type: 'dismiss-startup-warnings' };
 
@@ -70,12 +73,14 @@ export function reducer(m: Model, a: Action): Model {
     case 'load-failed':
       return { ...m, loadError: a.message };
     case 'settings':
-      return { ...m, settings: a.snapshot };
+      return { ...m, settings: a.snapshot, history: m.history.slice(0, a.snapshot.settings.historySize) }; // the main process shortens the stored list too
     case 'history':
       return { ...m, history: a.entries };
     case 'app-state':
       return { ...m, appState: a.state };
     case 'job-started': {
+      // a job can end before the reply that started it arrives: keep its result instead of showing it as running
+      if (m.finished?.jobId === a.response.jobId) return { ...m, startDraft: { url: '' }, screen: 'progress' };
       const view: JobView = {
         jobId: a.response.jobId,
         kind: a.request.kind,
@@ -90,7 +95,7 @@ export function reducer(m: Model, a: Action): Model {
       const text = a.response.usesAnalysisCache ? 'Job started (reusing the pages of the last analysis)' : 'Job started';
       // the main process remembers the folder too (app-state.json); keep this copy in step so the Start screen offers it again
       const appState = a.request.outputDir && m.appState ? { ...m.appState, lastOutputDir: a.request.outputDir } : m.appState;
-      return { ...m, appState, job: addLog(view, a.at, 'info', text), finished: null, finishedErrors: [], screen: 'progress' };
+      return { ...m, appState, job: addLog(view, a.at, 'info', text), finished: null, finishedErrors: [], startDraft: { url: '' }, screen: 'progress' };
     }
     case 'job-event': {
       const job = m.job;
@@ -120,7 +125,7 @@ export function reducer(m: Model, a: Action): Model {
     case 'job-finished': {
       if (m.job && m.job.jobId !== a.msg.jobId) return m;
       const entry = a.msg.history;
-      const history = entry ? [entry, ...m.history.filter((h) => h.id !== entry.id)] : m.history;
+      const history = entry ? [entry, ...m.history.filter((h) => h.id !== entry.id)].slice(0, m.settings?.settings.historySize) : m.history;
       const finishedErrors = m.job ? m.job.log.filter((l) => l.level === 'error').slice(-MAX_FINISHED_ERRORS) : [];
       // someone reading the settings is not pulled away; the Progress rail button stays enabled, so the result is one click away
       const screen = m.screen === 'settings' ? 'settings' : 'progress';
@@ -129,6 +134,10 @@ export function reducer(m: Model, a: Action): Model {
     case 'navigate':
       if (a.screen === 'progress' && !m.job && !m.finished) return m;
       return { ...m, screen: a.screen };
+    case 'start-draft':
+      return { ...m, startDraft: { ...m.startDraft, ...a.draft } };
+    case 'preview':
+      return { ...m, preview: a.info };
     case 'dismiss-finished':
       return { ...m, finished: null, finishedErrors: [], screen: 'start' };
     case 'dismiss-startup-warnings':

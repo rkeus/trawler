@@ -1,6 +1,7 @@
 import {
   ALLOW_ALL,
   Frontier,
+  blockedByRobots,
   canonicalizeScheme,
   computeScope,
   extractCssRefs,
@@ -10,14 +11,17 @@ import {
   kindFromUrl,
   normalizeUrl,
   shouldCrawl,
+  shouldFetchLinkedFile,
   type CrawlFilter,
   type Scope,
 } from '../core';
 import { compileExcludePatterns, type Settings } from '../shared/settings';
 import type { AssetKind } from '../shared/types';
 import type { BlobStore } from './blob-store';
+import { backoffMs, isRetryableStatus } from './fetcher';
 import { AdaptivePool } from './pool';
 import { loadRobots } from './robots-loader';
+import { sleep } from './sleep';
 import { decodeBody, declareUtf8, type DecodedText } from './text';
 import {
   FetchError,
@@ -104,6 +108,9 @@ export interface CrawlResult {
   counters: ProgressCounters;
 }
 
+/** asset kinds that are broken when the server answers with an HTML page */
+const NEVER_HTML: ReadonlySet<AssetKind> = new Set(['css', 'js', 'image', 'font', 'media']);
+
 export class SeedError extends Error {
   /** why the start URL failed (e.g. "challenge" lets the desktop runtime try its browser) */
   readonly reason?: FetchFailureReason;
@@ -149,8 +156,15 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
   const counters: ProgressCounters = { pagesDone: 0, pagesQueued: 0, assetsDone: 0, assetsQueued: 0, bytes: 0, errors: 0 };
   const tasks: Promise<void>[] = [];
   let outOfScopeRedirects = 0;
+  let renderTimeouts = 0;
+  let localBlocked = 0;
+  const robotsBlocked = new Set<string>();
+  /** files reached only through a link: when they turn out to be a web page, the link simply stays online */
+  const linkedFiles = new WeakSet<CrawlRecord>();
+  /** a redirect delivered the content of a record still being fetched: used if that record's own request fails */
+  const spares = new Map<CrawlRecord, FetchedResource>();
   // render tasks run in their own pool, so pages waiting for a browser window do not hold fetch slots
-  const renderPool = new AdaptivePool({ concurrency: settings.renderConcurrency });
+  const renderPool = new AdaptivePool({ concurrency: settings.renderConcurrency, delayMs: settings.requestDelayMs });
   let rendersStarted = 0;
 
   // `halt` stops new work on cancel or on the first fatal (non-network) error, e.g. a full disk.
@@ -223,7 +237,10 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
       addReferrer(existing, referrer);
       return existing;
     }
-    if (!force && !shouldCrawl(url, filter)) return undefined;
+    if (!force && !shouldCrawl(url, filter)) {
+      if (blockedByRobots(url, filter)) robotsBlocked.add(url);
+      return undefined;
+    }
     if (!frontier.add(url, depth)) return undefined;
     const rec = newRecord(url, 'page', true, depth, referrer);
     records.set(url, rec);
@@ -243,16 +260,25 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
     return rec;
   }
 
-  function enqueueAsset(raw: string, kind: AssetKind, referrer: string): void {
+  /** Follows an <a>/<iframe> link: a page is crawled, a linked file (lightbox image, PDF) is fetched like an asset. */
+  function enqueueLink(raw: string, depth: number, referrer: string): void {
+    const url = canon(raw);
+    if (shouldFetchLinkedFile(url, filter)) enqueueAsset(url, kindFromUrl(url), referrer, true);
+    else enqueuePage(url, depth, referrer);
+  }
+
+  function enqueueAsset(raw: string, kind: AssetKind, referrer: string, linked = false): void {
     if (halted()) return;
     const url = canon(raw);
     const existing = find(url);
     if (existing) {
       addReferrer(existing, referrer);
+      if (!linked) linkedFiles.delete(existing);
       return;
     }
     if (!isSameHost(url) && !allowExternal(url)) return;
     const rec = newRecord(url, kind, false, 0, referrer);
+    if (linked) linkedFiles.add(rec);
     records.set(url, rec);
     counters.assetsQueued++;
     if (opts.kind === 'analyze' && kind !== 'css') {
@@ -274,8 +300,16 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
       aliases.set(rec.url, final);
       const other = find(final);
       if (other && other !== rec) {
-        rec.duplicate = true;
-        return false;
+        if (!other.error || other.errorReason === 'aborted') {
+          if (!other.fetched && !res.spilledBlobId) spares.set(other, res);
+          rec.duplicate = true;
+          return false;
+        }
+        // the direct request failed, but this redirect delivered the same URL: use it and forget the failure
+        delete other.error;
+        delete other.errorReason;
+        other.duplicate = true;
+        counters.errors--;
       }
       landed.set(final, rec);
     }
@@ -306,24 +340,58 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
       halt.abort();
       return;
     }
+    if (err.reason === 'blocked') {
+      rec.skipped = err.message;
+      localBlocked++;
+      emit({ type: 'log', level: 'warn', message: err.message, url: rec.url });
+      return;
+    }
     rec.error = err.message;
     rec.errorReason = err.reason;
     rec.status = err.status ?? 0;
     if (err.reason === 'aborted') return;
     counters.errors++;
-    emit({ type: 'log', level: 'warn', message: err.message, url: rec.url });
+    emit({ type: 'log', level: 'error', message: err.message, url: rec.url });
   }
 
   const cancelled = (url: string): FetchError => new FetchError('Cancelled', url, 'aborted');
 
-  async function capture(rec: CrawlRecord): Promise<CaptureResult> {
+  async function captureOnce(rec: CrawlRecord): Promise<CaptureResult> {
     try {
-      return await opts.capturer!.capture(rec.url, captureOptions());
+      const cap = await opts.capturer!.capture(rec.url, captureOptions());
+      if (isRetryableStatus(cap.status)) throw new FetchError(`HTTP ${cap.status}`, rec.url, 'http', cap.status);
+      return cap;
     } catch (err) {
       if (err instanceof FetchError) throw err;
       if (halted()) throw cancelled(rec.url);
       throw new FetchError(`Rendering failed: ${err instanceof Error ? err.message : String(err)}`, rec.url, 'network');
     }
+  }
+
+  /** Renders a page; temporary failures are retried like plain requests (settings.retries, same backoff). */
+  async function capture(rec: CrawlRecord): Promise<CaptureResult> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await captureOnce(rec);
+      } catch (err) {
+        const e = err as FetchError;
+        if (e.status === 429 || e.status === 503) renderPool.reduce();
+        const temporary = e.reason === 'network' || e.reason === 'timeout' || (e.reason === 'http' && isRetryableStatus(e.status ?? 0));
+        if (!temporary || attempt >= settings.retries) throw e;
+      }
+      try {
+        await sleep(backoffMs(attempt + 1), halt.signal);
+      } catch {
+        throw cancelled(rec.url);
+      }
+    }
+  }
+
+  /** Takes the content a redirect delivered for a record whose own request failed. */
+  function takeSpare(rec: CrawlRecord, err: unknown): FetchedResource | undefined {
+    const spare = spares.get(rec);
+    spares.delete(rec);
+    return err instanceof FetchError && !rec.fetched && !halted() ? spare : undefined;
   }
 
   /** The start page was also fetched raw: prefer those exact bytes (keeps legacy charsets intact). */
@@ -379,6 +447,7 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
       outOfScopeRedirects++;
       return;
     }
+    if (cap.timedOut) renderTimeouts++;
     if (cap.status >= 400) throw new FetchError(`HTTP ${cap.status}`, rec.url, 'http', cap.status);
     if (cap.contentType && !isHtmlContentType(cap.contentType)) {
       // the link serves a file (PDF, image…), not a page: fetch it through the fetch pool (not a render slot),
@@ -414,7 +483,7 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
     const served = extractHtmlRefs(cap.html, rec.finalUrl);
     const live = extractHtmlRefs(cap.renderedHtml, rec.finalUrl);
     for (const a of [...served.assets, ...live.assets]) enqueueAsset(a.url, a.kind, rec.finalUrl);
-    for (const p of [...served.pages, ...live.pages]) enqueuePage(p.url, rec.depth + 1, rec.finalUrl);
+    for (const p of [...served.pages, ...live.pages]) enqueueLink(p.url, rec.depth + 1, rec.finalUrl);
   }
 
   async function fetchFileFallback(rec: CrawlRecord): Promise<void> {
@@ -446,7 +515,7 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
     const { text } = await textOf(res);
     const parsed = extractHtmlRefs(text, rec.finalUrl);
     for (const a of parsed.assets) enqueueAsset(a.url, a.kind, rec.finalUrl);
-    for (const p of parsed.pages) enqueuePage(p.url, rec.depth + 1, rec.finalUrl);
+    for (const p of parsed.pages) enqueueLink(p.url, rec.depth + 1, rec.finalUrl);
   }
 
   async function fetchPage(
@@ -465,35 +534,52 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
       if (!prefetched && halted()) throw cancelled(rec.url);
       await fetchPageStatic(rec, prefetched);
     } catch (err) {
-      fail(rec, err);
+      const spare = takeSpare(rec, err);
+      if (spare) await fetchPageStatic(rec, spare).catch((e: unknown) => fail(rec, e));
+      else fail(rec, err);
     } finally {
+      spares.delete(rec);
       counters.pagesDone++;
       progress();
+    }
+  }
+
+  async function handleAsset(rec: CrawlRecord, res: FetchedResource): Promise<void> {
+    const final = canon(normalizeUrl(res.finalUrl) ?? rec.url);
+    if (!settings.downloadExternal && !isSameHost(final)) {
+      rec.skipped = `Redirects to an external host (${new URL(final).host})`;
+      return;
+    }
+    if (isHtmlContentType(res.contentType)) {
+      if (linkedFiles.has(rec)) {
+        rec.skipped = 'The linked file is a web page';
+        return;
+      }
+      // a "not found" page sent with status 200 is not the image, script or font the page needs
+      if (NEVER_HTML.has(rec.kind)) throw new FetchError(`Expected ${rec.kind}, got a web page`, rec.url, 'http', res.status);
+    }
+    if (!accept(rec, res, final)) return;
+    const kind = kindFromUrl(rec.finalUrl, res.contentType);
+    // keep a "css" hint when the server labels the stylesheet as plain text/data
+    if (kind !== 'other' && !(rec.kind === 'css' && kind === 'data')) rec.kind = kind;
+    const isCss = rec.kind === 'css';
+    await store(rec, res, isCss);
+    if (isCss) {
+      const { text } = await textOf(res);
+      for (const ref of extractCssRefs(text, rec.finalUrl)) enqueueAsset(ref.url, ref.kind, rec.finalUrl);
     }
   }
 
   async function fetchAsset(rec: CrawlRecord): Promise<void> {
     try {
       if (halted()) throw cancelled(rec.url);
-      const res = await fetcher.fetch(rec.url);
-      const final = canon(normalizeUrl(res.finalUrl) ?? rec.url);
-      if (!settings.downloadExternal && !isSameHost(final)) {
-        rec.skipped = `Redirects to an external host (${new URL(final).host})`;
-        return;
-      }
-      if (!accept(rec, res, final)) return;
-      const kind = kindFromUrl(rec.finalUrl, res.contentType);
-      // keep a "css" hint when the server labels the stylesheet as plain text/data
-      if (kind !== 'other' && !(rec.kind === 'css' && kind === 'data')) rec.kind = kind;
-      const isCss = rec.kind === 'css';
-      await store(rec, res, isCss);
-      if (isCss) {
-        const { text } = await textOf(res);
-        for (const ref of extractCssRefs(text, rec.finalUrl)) enqueueAsset(ref.url, ref.kind, rec.finalUrl);
-      }
+      await handleAsset(rec, await fetcher.fetch(rec.url));
     } catch (err) {
-      fail(rec, err);
+      const spare = takeSpare(rec, err);
+      if (spare) await handleAsset(rec, spare).catch((e: unknown) => fail(rec, e));
+      else fail(rec, err);
     } finally {
+      spares.delete(rec);
       counters.assetsDone++;
       progress();
     }
@@ -525,6 +611,15 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
 
   if (outOfScopeRedirects > 0) {
     warnings.push(`${outOfScopeRedirects} link(s) redirect outside the crawl scope; they stay online links.`);
+  }
+  if (localBlocked > 0) {
+    warnings.push(`${localBlocked} address(es) on your local network were not requested (setting "Block the local network").`);
+  }
+  if (robotsBlocked.size > 0) {
+    warnings.push(`robots.txt disallows ${robotsBlocked.size} linked page(s); they were skipped and stay online links.`);
+  }
+  if (renderTimeouts > 0) {
+    warnings.push(`${renderTimeouts} page(s) reached the render timeout (${settings.renderTimeoutMs} ms); what had loaded by then was kept.`);
   }
   if (frontier.limitReached) {
     warnings.push(`Page limit reached (${settings.maxPages}); some pages were not downloaded.`);

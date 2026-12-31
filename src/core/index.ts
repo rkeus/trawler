@@ -18,6 +18,8 @@ export {
   inScope,
   isPageLike,
   shouldCrawl,
+  shouldFetchLinkedFile,
+  blockedByRobots,
   canonicalizeScheme,
   type Scope,
   type CrawlFilter,

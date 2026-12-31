@@ -26,6 +26,8 @@ export interface Settings {
   /** '' means: use Chromium's default user agent */
   userAgent: string;
   respectRobotsTxt: boolean;
+  /** a public site may not reach this computer or the local network; a local start URL lifts the block */
+  blockLocalNetwork: boolean;
   excludePatterns: string[];
   extraSeeds: string[];
   rewriteJsAbsoluteUrls: boolean;
@@ -65,6 +67,7 @@ const DEFAULTS: Settings = {
   analyzeRenderPages: 5,
   userAgent: '',
   respectRobotsTxt: true,
+  blockLocalNetwork: true,
   excludePatterns: [],
   extraSeeds: [],
   rewriteJsAbsoluteUrls: false,
@@ -150,11 +153,18 @@ const INT_RANGES: Record<IntKey, [number, number]> = {
   sessionResetTimeoutMs: [1000, 120000],
 };
 
-type BoolKey = 'downloadExternal' | 'autoScroll' | 'respectRobotsTxt' | 'rewriteJsAbsoluteUrls' | 'verifyAfterDownload';
+type BoolKey =
+  | 'downloadExternal'
+  | 'autoScroll'
+  | 'respectRobotsTxt'
+  | 'blockLocalNetwork'
+  | 'rewriteJsAbsoluteUrls'
+  | 'verifyAfterDownload';
 const BOOL_KEYS: readonly BoolKey[] = [
   'downloadExternal',
   'autoScroll',
   'respectRobotsTxt',
+  'blockLocalNetwork',
   'rewriteJsAbsoluteUrls',
   'verifyAfterDownload',
 ];

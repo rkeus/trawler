@@ -10,11 +10,13 @@ import { createFetcher } from './fetcher';
 import { finalize, type FinalizeProgress } from './finalize';
 import { collectErrors, writeManifest, writeReport, type Manifest } from './manifest';
 import {
+  filesToProtect,
   inspectOutputDir,
   mergeFileLists,
   prepareOutputDir,
   removeStaleFiles,
   type ConcreteFolderPolicy,
+  type StaleCheck,
 } from './output-dir';
 import { AdaptivePool } from './pool';
 import { startPreviewServer } from './preview-server';
@@ -75,6 +77,12 @@ export interface JobResult {
 }
 
 class JobError extends Error {}
+
+/** Which failures leave open whether a file of the previous mirror still exists on the server. */
+function staleCheck(result: CrawlResult): StaleCheck {
+  const unsure = [...result.records.values()].filter((r) => r.error && r.errorReason !== 'aborted' && r.status !== 404 && r.status !== 410);
+  return { failedUrls: new Set(unsure.map((r) => r.url)), incomplete: unsure.some((r) => r.isPage || r.kind === 'css') };
+}
 
 const EMPTY_COUNTERS: ProgressCounters = { pagesDone: 0, pagesQueued: 0, assetsDone: 0, assetsQueued: 0, bytes: 0, errors: 0 };
 
@@ -242,14 +250,20 @@ export async function runJob(req: JobRequest, ports: JobPorts, control: JobContr
 
     let files = fin.files;
     if (status !== 'cancelled' && policy === 'overwrite' && previous) {
-      const { failed } = await removeStaleFiles(outputDir!, previous, fin.files.map((f) => f.path));
+      const placedPaths = new Set(fin.files.map((f) => f.path.toLowerCase()));
+      const kept = filesToProtect(previous, staleCheck(result)).filter((f) => !placedPaths.has(f.path.toLowerCase()));
+      if (kept.length > 0) {
+        warnings.push(`Kept ${kept.length} file(s) of the previous mirror, because the server failed for some requests.`);
+      }
+      const { failed } = await removeStaleFiles(outputDir!, previous, [...fin.files, ...kept].map((f) => f.path));
+      files = mergeFileLists({ ...previous, files: kept }, fin.files);
       if (failed.length > 0) {
         const shown = failed.slice(0, 5).join(', ');
         warnings.push(
           `Could not remove ${failed.length} file(s) of the previous mirror: ${shown}${failed.length > 5 ? ', ...' : ''}`,
         );
         // what is still on disk stays tracked
-        files = mergeFileLists({ ...previous, files: previous.files.filter((f) => failed.includes(f.path)) }, fin.files);
+        files = mergeFileLists({ ...previous, files: previous.files.filter((f) => failed.includes(f.path)) }, files);
       }
     } else {
       files = mergeFileLists(previous, fin.files);
@@ -259,7 +273,7 @@ export async function runJob(req: JobRequest, ports: JobPorts, control: JobContr
     if (status !== 'cancelled' && settings.verifyAfterDownload && ports.verifier) {
       phase('verifying');
       try {
-        const preview = await startPreviewServer({ root: outputDir!, basePath: fin.rootPath });
+        const preview = await startPreviewServer({ root: outputDir!, basePath: fin.rootPath, seedUrl: result.seedUrl, files: fin.files });
         try {
           const pages = fin.files.filter((f) => f.kind === 'page').map((f) => f.path);
           verify = await ports.verifier.verify(preview.url, pages, signal);

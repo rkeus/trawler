@@ -31,7 +31,7 @@ export interface PortsHandle {
 export interface JobManagerDeps {
   /** the saved settings (a fresh copy on every call) */
   settings: () => Settings;
-  createPorts: (settings: Settings) => PortsHandle | Promise<PortsHandle>;
+  createPorts: (settings: Settings, seedUrl: string) => PortsHandle | Promise<PortsHandle>;
   /** stores a finished job; returns the stored entry, or undefined when history is off */
   record: (entry: HistoryEntry, settings: Settings) => Promise<HistoryEntry | undefined>;
   onEvent: (msg: JobEventMessage) => void;
@@ -53,6 +53,8 @@ export class JobBusyError extends Error {
 
 interface AnalysisCache {
   seedUrl: string;
+  /** the start URL after redirects: the Analysis screen starts the download with this one */
+  finalSeedUrl?: string;
   userAgent: string;
   /** when the analysis finished (the lifetime counts from there) */
   createdAt: number;
@@ -185,7 +187,8 @@ export class JobManager {
     this.analysis = undefined; // reused at most once, then freed
     if (
       !cached ||
-      cached.seedUrl !== seedUrl ||
+      !seedUrl ||
+      (cached.seedUrl !== seedUrl && cached.finalSeedUrl !== seedUrl) ||
       cached.userAgent !== settings.userAgent ||
       now - cached.createdAt > cached.ttlMs
     ) {
@@ -217,7 +220,7 @@ export class JobManager {
     let handle: PortsHandle | undefined;
     let result: JobResult;
     try {
-      handle = await this.deps.createPorts(settings);
+      handle = await this.deps.createPorts(settings, request.seedUrl);
       const base = handle.ports;
       const decorate = plan.decorate;
       const ports: JobPorts = decorate
@@ -251,7 +254,10 @@ export class JobManager {
     }
     this.flushProgress(); // the last counters reach the UI before the finished message
     await handle?.dispose().catch(() => undefined);
-    if (plan.recording && result.status === 'done') this.keepAnalysis(plan.recording);
+    if (plan.recording && result.status === 'done') {
+      if (result.analysis) plan.recording.finalSeedUrl = result.analysis.seedUrl;
+      this.keepAnalysis(plan.recording);
+    }
     else plan.recording?.cache.clear(); // a cancelled or failed analysis is not kept
     plan.consumed?.clear();
 

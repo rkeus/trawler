@@ -60,10 +60,10 @@ export async function startDesktopApp(): Promise<void> {
   const send = (channel: string, payload: unknown): void => sendTo(mainWindow?.webContents, channel, payload);
   const jobs = new JobManager({
     settings: () => settings.get(),
-    createPorts: async (s) => {
+    createPorts: async (s, seedUrl) => {
       const { timedOut } = await sessions.reset(s.userAgent, s.sessionResetTimeoutMs);
       if (timedOut) process.stderr.write('emptying the browser sessions timed out; starting the job anyway\n');
-      return createElectronPorts(s, sessions);
+      return createElectronPorts(s, seedUrl, sessions);
     },
     record: (entry) => history.add(entry, settings.get().historySize),
     onEvent: (msg) => send(IPC_EVENTS.jobEvent, msg),

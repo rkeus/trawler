@@ -1,5 +1,6 @@
 import { BrowserWindow, type Session } from 'electron';
 import { FetchError, type CaptureOptions, type CaptureResult, type Capturer } from '../engine';
+import { BLOCKED_ERROR, BLOCKED_MESSAGE } from './network-guard';
 import { NetworkRecorder } from './network-recorder';
 
 export interface CapturerOptions {
@@ -143,6 +144,7 @@ async function captureOnce(ses: Session, url: string, o: CaptureOptions, opts: C
       if (o.autoScroll) await beforeDeadline(wc.executeJavaScript(SCROLL_SCRIPT, true).catch(() => undefined), deadline);
       await waitForNetworkIdle(recorder, o.networkIdleMs, deadline, o.signal);
     }
+    const timedOut = outcome === undefined || (outcome === 'loaded' && Date.now() >= deadline);
     if (o.signal.aborted) throw aborted();
     await beforeDeadline(recorder.settle(), Date.now() + 5000); // body reads must not hang the capture
     if (o.signal.aborted) throw aborted();
@@ -151,6 +153,7 @@ async function captureOnce(ses: Session, url: string, o: CaptureOptions, opts: C
     if (!doc) {
       if (outcome === undefined) throw new FetchError(`Timed out after ${o.timeoutMs} ms`, url, 'timeout');
       const reason = loadError instanceof Error ? loadError.message : 'no document response';
+      if (reason.includes(BLOCKED_ERROR)) throw new FetchError(BLOCKED_MESSAGE, url, 'blocked');
       throw new FetchError(`Could not load the page: ${reason}`, url, 'network');
     }
     let renderedHtml = '';
@@ -171,6 +174,7 @@ async function captureOnce(ses: Session, url: string, o: CaptureOptions, opts: C
       resources: recorder.resources,
       dataRequests: recorder.dataRequests,
       failed: recorder.failed,
+      ...(timedOut ? { timedOut } : {}),
     };
   } catch (err) {
     if (o.signal.aborted) throw aborted();
