@@ -36,6 +36,13 @@ export function AppProvider({ api, children }: { api: TrawlerApi; children: Reac
       .catch((err: unknown) => {
         if (alive) dispatch({ type: 'load-failed', message: errorText(err) });
       });
+    // a reloaded UI still offers to stop a preview that is running
+    api.currentPreview().then(
+      (info) => {
+        if (alive && info) dispatch({ type: 'preview', info });
+      },
+      () => undefined,
+    );
     return () => {
       alive = false;
       offEvent();

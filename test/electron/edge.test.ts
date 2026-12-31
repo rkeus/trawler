@@ -72,4 +72,19 @@ describe('Electron runtime edge cases', () => {
     expect(r.result.status).toBe('done');
     await expect(fs.stat(path.join(out, 'clanica.png'))).resolves.toBeDefined();
   });
+
+  it('verifies a copy whose scripts read extensionless API URLs, and notices when that data is missing', async () => {
+    const out = await makeTmpDir('edge');
+    const r = await runCli(['--url', `${edge.url}/q/`, '--out', out, '--mode', 'js', '--settings', fast]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.result.verify).toMatchObject({ pagesOk: 1, missing: [] });
+    await expect(fs.stat(path.join(out, 'api', 'items.json'))).resolves.toBeDefined();
+
+    // static mode does not run the script, so the API response is not saved: the verification must say so
+    const out2 = await makeTmpDir('edge');
+    const s = await runCli(['--url', `${edge.url}/q/`, '--out', out2, '--mode', 'static', '--settings', fast]);
+    expect(s.code, s.stderr).toBe(0);
+    expect(s.result.verify.missing).toHaveLength(1);
+    expect(s.result.verify.missing[0]).toMatchObject({ status: 404 });
+  });
 });

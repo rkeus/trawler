@@ -4,7 +4,8 @@ import { walkCss, type CssRefSource } from '../css/walk-css';
 import { attrKey, getAttr, isElement, type Element, type ParentNode, type Template, type TextNode } from './dom';
 import { parseSrcset, stringifySrcset } from './srcset';
 
-export type HtmlRefRole = 'asset' | 'page' | 'base';
+/** 'integrity': a hash attribute; `raw` is then the URL of the file it protects, not the hash */
+export type HtmlRefRole = 'asset' | 'page' | 'base' | 'integrity';
 
 export interface HtmlRefSite {
   /** URL as written (HTML entities already decoded) */
@@ -20,7 +21,7 @@ export interface HtmlRefSite {
   optional: boolean;
 }
 
-/** string → replace, null → remove the attribute (used for <base href>), undefined → leave */
+/** string → replace, null → remove the attribute (used for <base href> and integrity), undefined → leave */
 export type HtmlVisitor = (site: HtmlRefSite) => string | null | undefined;
 
 type AttrMode = 'url' | 'srcset' | 'style' | 'lazy';
@@ -110,10 +111,12 @@ function attrSites(el: Element): AttrSite[] {
       else if (rels.includes('modulepreload')) add('href', 'asset', 'js');
       else if (rels.includes('preload') || rels.includes('prefetch')) add('href', 'asset', preloadKind(getAttr(el, 'as')));
       if (rels.includes('preload')) add('imagesrcset', 'asset', 'image', 'srcset');
+      add('integrity', 'integrity', null);
       break;
     }
     case 'script':
       add('src', 'asset', 'js');
+      add('integrity', 'integrity', null);
       break;
     case 'img':
       add('src', 'asset', 'image');
@@ -235,7 +238,18 @@ function handleElement(html: string, el: Element, visit: HtmlVisitor, edits: Edi
       if (state.baseSeen) continue; // browsers honor only the first base[href]
       state.baseSeen = true;
     }
-    const next = rewriteAttrValue(a.value, site, el.tagName, visit);
+    const next =
+      site.role === 'integrity'
+        ? visit({
+            raw: getAttr(el, el.tagName === 'script' ? 'src' : 'href') ?? '',
+            role: 'integrity',
+            kindHint: null,
+            source: 'html-attr',
+            tag: el.tagName,
+            attr: site.attr,
+            optional: false,
+          })
+        : rewriteAttrValue(a.value, site, el.tagName, visit);
     if (next === undefined) continue;
     edits.push({
       start: loc.startOffset,

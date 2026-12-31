@@ -106,7 +106,7 @@ export function ResultScreen() {
               className="btn go"
               onClick={() =>
                 void act(async () => {
-                  await api.startPreview(dir!);
+                  dispatch({ type: 'preview', info: await api.startPreview(dir!) });
                   await api.openPreview();
                 })
               }

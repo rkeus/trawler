@@ -26,8 +26,8 @@ export function StartScreen() {
   const appState = model.appState!;
   const busy = model.job !== null;
 
-  const [url, setUrl] = useState('');
-  const [outputDir, setOutputDir] = useState<string | undefined>(appState.lastOutputDir);
+  const url = model.startDraft.url;
+  const outputDir = model.startDraft.outputDir ?? appState.lastOutputDir;
   const [mode, setMode] = useState<Mode>(settings.mode);
   const [external, setExternal] = useState(settings.downloadExternal);
 
@@ -43,7 +43,7 @@ export function StartScreen() {
   async function chooseFolder(): Promise<void> {
     try {
       const dir = await api.chooseFolder(parentDir(outputDir));
-      if (dir) setOutputDir(dir);
+      if (dir) dispatch({ type: 'start-draft', draft: { outputDir: dir } });
     } catch (err) {
       setError(errorText(err));
     }
@@ -130,7 +130,7 @@ export function StartScreen() {
           spellCheck={false}
           autoFocus
           value={url}
-          onChange={(e) => setUrl(e.target.value)}
+          onChange={(e) => dispatch({ type: 'start-draft', draft: { url: e.target.value } })}
         />
         <button type="button" className="btn" disabled={busy} onClick={() => submit('analyze')}>
           Analyze
@@ -197,7 +197,7 @@ export function StartScreen() {
         onFolder={(e) => void guarded(() => api.openFolder(e.outputDir!))}
         onPreview={(e) =>
           void guarded(async () => {
-            await api.startPreview(e.outputDir!);
+            dispatch({ type: 'preview', info: await api.startPreview(e.outputDir!) });
             await api.openPreview();
           })
         }

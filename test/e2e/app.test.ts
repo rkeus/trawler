@@ -173,7 +173,7 @@ describe('Trawler desktop app (real Electron, API level)', () => {
       );
       await run.app
         .evaluate(({ BrowserWindow }) => {
-          BrowserWindow.getAllWindows().find((w) => w.isVisible())?.close();
+          BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().startsWith('file:'))?.close();
         })
         .catch(() => undefined); // the app may already be going away
       const outcome = await Promise.race([exited, new Promise((r) => setTimeout(() => r('still running'), 20000))]);
@@ -207,7 +207,7 @@ describe('Trawler desktop app (real Electron, API level)', () => {
         .evaluate(({ BrowserWindow }) => {
           // what Windows does on logoff or shutdown; this proves the shared shutdown path. The real OS logoff cannot be
           // simulated, and Windows may end the process before the manifest is written (best effort)
-          BrowserWindow.getAllWindows().find((w) => w.isVisible())?.emit('session-end', { preventDefault: () => undefined });
+          BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().startsWith('file:'))?.emit('session-end', { preventDefault: () => undefined });
         })
         .catch(() => undefined); // the app may already be going away
       const outcome = await Promise.race([exited, new Promise((r) => setTimeout(() => r('still running'), 20000))]);

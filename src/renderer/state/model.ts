@@ -1,5 +1,5 @@
 import type { JobKind, JobPhase, ProgressCounters } from '../../engine';
-import type { AppInfo, AppState, HistoryEntry, JobFinishedMessage, SettingsSnapshot } from '../../shared/ipc';
+import type { AppInfo, AppState, HistoryEntry, JobFinishedMessage, PreviewInfo, SettingsSnapshot } from '../../shared/ipc';
 import type { Detection } from '../../shared/types';
 
 export type Screen = 'start' | 'progress' | 'settings';
@@ -42,6 +42,10 @@ export interface Model {
   finishedErrors: LogLine[];
   /** problems the stores had while loading; shown on the Start screen until dismissed */
   startupWarnings: string[];
+  /** what was typed on the Start screen, kept while another screen is open; cleared when a job starts */
+  startDraft: { url: string; outputDir?: string };
+  /** the running preview server */
+  preview: PreviewInfo | null;
   screen: Screen;
 }
 
@@ -51,5 +55,5 @@ export const MAX_FINISHED_ERRORS = 100;
 export const ZERO_COUNTERS: ProgressCounters = { pagesDone: 0, pagesQueued: 0, assetsDone: 0, assetsQueued: 0, bytes: 0, errors: 0 };
 
 export function initialModel(): Model {
-  return { ready: false, settings: null, history: [], appState: null, info: null, job: null, finished: null, finishedErrors: [], startupWarnings: [], screen: 'start' };
+  return { ready: false, settings: null, history: [], appState: null, info: null, job: null, finished: null, finishedErrors: [], startupWarnings: [], startDraft: { url: '' }, preview: null, screen: 'start' };
 }

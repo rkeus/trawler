@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { isPageExt } from '../url/mime';
+import { isPageExt, kindFromUrl } from '../url/mime';
 import type { RobotsRules } from './robots';
 
 export interface Scope {
@@ -34,14 +34,35 @@ export function isPageLike(url: string): boolean {
   return isPageExt(path.posix.extname(pathname).toLowerCase());
 }
 
+function isExcluded(url: string, filter: CrawlFilter): boolean {
+  return filter.exclude.some((re) => re.test(url));
+}
+
+function robotsAllow(url: string, filter: CrawlFilter): boolean {
+  if (!filter.robots) return true;
+  const u = new URL(url);
+  return filter.robots.isAllowed(u.pathname + u.search);
+}
+
 export function shouldCrawl(url: string, filter: CrawlFilter): boolean {
-  if (!inScope(url, filter.scope) || !isPageLike(url)) return false;
-  if (filter.exclude.some((re) => re.test(url))) return false;
-  if (filter.robots) {
-    const u = new URL(url);
-    if (!filter.robots.isAllowed(u.pathname + u.search)) return false;
-  }
-  return true;
+  return inScope(url, filter.scope) && isPageLike(url) && !isExcluded(url, filter) && robotsAllow(url, filter);
+}
+
+/** True for a page that would be crawled if robots.txt did not disallow it (for a warning). */
+export function blockedByRobots(url: string, filter: CrawlFilter): boolean {
+  return inScope(url, filter.scope) && isPageLike(url) && !isExcluded(url, filter) && !robotsAllow(url, filter);
+}
+
+/**
+ * True for a link (<a href>) to a file the copy needs, e.g. the full-size image of a lightbox gallery or a PDF.
+ * Like other assets it may lie outside the base path, but it must be on the same host. Archives and installers
+ * are left online: they are not part of a template.
+ */
+export function shouldFetchLinkedFile(url: string, filter: CrawlFilter): boolean {
+  const u = new URL(url);
+  if (u.host !== filter.scope.host || isPageLike(url)) return false;
+  const known = kindFromUrl(url) !== 'other' || path.posix.extname(u.pathname).toLowerCase() === '.pdf';
+  return known && !isExcluded(url, filter) && robotsAllow(url, filter);
 }
 
 /**

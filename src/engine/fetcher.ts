@@ -27,6 +27,12 @@ export interface FetcherOptions {
 }
 
 const RETRYABLE = new Set([408, 429, 500, 502, 503, 504]);
+
+/** Temporary server errors, worth another try. */
+export function isRetryableStatus(status: number): boolean {
+  return RETRYABLE.has(status);
+}
+
 /** error responses are read only far enough to recognize a challenge page */
 const ERROR_BODY_LIMIT = 65536;
 
@@ -229,7 +235,7 @@ export function createFetcher(opts: FetcherOptions): Fetcher {
         const e = new FetchError(`HTTP ${res.status}`, url, 'http', res.status);
         const throttled = res.status === 429 || res.status === 503;
         if (throttled) opts.onThrottle?.(); // also on the last attempt: the server is overloaded either way
-        if (!RETRYABLE.has(res.status) || attempt >= opts.retries) throw e;
+        if (!isRetryableStatus(res.status) || attempt >= opts.retries) throw e;
         wait = throttled
           ? Math.min(parseRetryAfter(hdrs['retry-after']) ?? backoffMs(attempt + 1), opts.maxRetryAfterMs ?? 30000)
           : backoffMs(attempt + 1);

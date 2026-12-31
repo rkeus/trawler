@@ -123,6 +123,8 @@ export interface CaptureResult {
   resources: CapturedResponse[];
   /** XHR/fetch responses with JSON content */
   dataRequests: number;
+  /** the render timeout cut the page short; what had loaded by then was kept */
+  timedOut?: boolean;
   /**
    * Requests that failed while rendering (status >= 400, or 0 for network errors) and redirects (3xx).
    * `method` and `type` let the verifier ignore beacons and POSTs; on the preview server a same-origin

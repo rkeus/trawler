@@ -422,3 +422,38 @@ describe('Startup warnings', () => {
     expect(screen.queryByText(/history\.json was damaged/)).toBeNull();
   });
 });
+
+describe('regressions', () => {
+  const ZERO = { pagesDone: 0, pagesQueued: 0, assetsDone: 0, assetsQueued: 0, bytes: 0, errors: 0 };
+
+  it('keeps the typed URL and folder while the settings are open', async () => {
+    const { user } = await open((f) => f.api.chooseFolder.mockResolvedValue('D:\\out'));
+    await user.type(await screen.findByLabelText('Template URL'), 'example.com');
+    await user.click(screen.getByRole('button', { name: 'Choose output folder' }));
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    await user.click(screen.getByRole('button', { name: 'Start' }));
+    expect((screen.getByLabelText('Template URL') as HTMLInputElement).value).toBe('example.com');
+    expect(screen.getByText('D:\\out')).toBeTruthy();
+  });
+
+  it('shows the result of a job that ended before its start reply arrived', async () => {
+    const { fake, user } = await open();
+    fake.api.startJob.mockImplementation(async () => {
+      fake.emitFinished({ jobId: 'job-1', result: { kind: 'analyze', status: 'failed', mode: 'static', counters: ZERO, warnings: [], error: 'boom' } });
+      return { jobId: 'job-1', settings: fake.settings, warnings: [], usesAnalysisCache: false };
+    });
+    await user.type(await screen.findByLabelText('Template URL'), 'example.com');
+    await user.click(screen.getByRole('button', { name: 'Analyze' }));
+    expect(await screen.findByText('boom')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+  });
+
+  it('stops a running preview from the status bar', async () => {
+    const entry = { ...historyEntry('h1'), kind: 'download' as const, outputDir: 'D:\\out' };
+    const { fake, user } = await open((f) => f.api.listHistory.mockResolvedValue([entry]));
+    await user.click(await screen.findByRole('button', { name: 'Preview' }));
+    await user.click(await screen.findByRole('button', { name: 'Stop preview' }));
+    expect(fake.api.stopPreview).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop preview' })).toBeNull());
+  });
+});

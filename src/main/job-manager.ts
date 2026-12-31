@@ -53,6 +53,8 @@ export class JobBusyError extends Error {
 
 interface AnalysisCache {
   seedUrl: string;
+  /** the start URL after redirects: the Analysis screen starts the download with this one */
+  finalSeedUrl?: string;
   userAgent: string;
   /** when the analysis finished (the lifetime counts from there) */
   createdAt: number;
@@ -185,7 +187,8 @@ export class JobManager {
     this.analysis = undefined; // reused at most once, then freed
     if (
       !cached ||
-      cached.seedUrl !== seedUrl ||
+      !seedUrl ||
+      (cached.seedUrl !== seedUrl && cached.finalSeedUrl !== seedUrl) ||
       cached.userAgent !== settings.userAgent ||
       now - cached.createdAt > cached.ttlMs
     ) {
@@ -251,7 +254,10 @@ export class JobManager {
     }
     this.flushProgress(); // the last counters reach the UI before the finished message
     await handle?.dispose().catch(() => undefined);
-    if (plan.recording && result.status === 'done') this.keepAnalysis(plan.recording);
+    if (plan.recording && result.status === 'done') {
+      if (result.analysis) plan.recording.finalSeedUrl = result.analysis.seedUrl;
+      this.keepAnalysis(plan.recording);
+    }
     else plan.recording?.cache.clear(); // a cancelled or failed analysis is not kept
     plan.consumed?.clear();
 

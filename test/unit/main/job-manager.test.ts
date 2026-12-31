@@ -305,4 +305,23 @@ describe('JobManager', () => {
       clear.mockRestore();
     }
   });
+
+  it('reuses the analysis when the start URL redirected', async () => {
+    const s = await startFixtureServer(() => ({
+      '/t': { location: '/t/' },
+      '/t/': { type: 'text/html', body: '<a href="a.html">a</a>' },
+      '/t/a.html': { type: 'text/html', body: 'A' },
+    }));
+    try {
+      const h = harness();
+      const analysis = await h.done(h.manager.start({ kind: 'analyze', seedUrl: `${s.url}/t` }).jobId);
+      const before = s.requests.length;
+      const started = h.manager.start({ kind: 'download', seedUrl: analysis.result.analysis!.seedUrl, outputDir: await makeTmpDir('jm') });
+      expect(started.usesAnalysisCache).toBe(true);
+      expect((await h.done(started.jobId)).result.status).toBe('done');
+      expect(s.requests.slice(before).filter((r) => r !== '/robots.txt')).toEqual([]);
+    } finally {
+      await s.close();
+    }
+  });
 });

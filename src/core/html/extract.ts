@@ -15,6 +15,7 @@ export function extractHtmlRefs(html: string, pageUrl: string): ParsedHtml {
       if (b) base = b;
       return undefined;
     }
+    if (site.role === 'integrity') return undefined;
     const t = site.raw.trim();
     if (!t || t.startsWith('#') || t.startsWith('{{')) return undefined;
     const url = normalizeUrl(t, base);

@@ -143,6 +143,7 @@ async function captureOnce(ses: Session, url: string, o: CaptureOptions, opts: C
       if (o.autoScroll) await beforeDeadline(wc.executeJavaScript(SCROLL_SCRIPT, true).catch(() => undefined), deadline);
       await waitForNetworkIdle(recorder, o.networkIdleMs, deadline, o.signal);
     }
+    const timedOut = outcome === undefined || (outcome === 'loaded' && Date.now() >= deadline);
     if (o.signal.aborted) throw aborted();
     await beforeDeadline(recorder.settle(), Date.now() + 5000); // body reads must not hang the capture
     if (o.signal.aborted) throw aborted();
@@ -171,6 +172,7 @@ async function captureOnce(ses: Session, url: string, o: CaptureOptions, opts: C
       resources: recorder.resources,
       dataRequests: recorder.dataRequests,
       failed: recorder.failed,
+      ...(timedOut ? { timedOut } : {}),
     };
   } catch (err) {
     if (o.signal.aborted) throw aborted();
