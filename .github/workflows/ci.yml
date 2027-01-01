@@ -10,7 +10,11 @@ permissions:
 
 jobs:
   check:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -23,4 +27,12 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: node node_modules/electron/install.js
-      - run: npm run test:electron
+      # Ubuntu blocks the browser sandbox for apps without an AppArmor profile; allow it on this throwaway machine
+      - if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: runner.os == 'Windows'
+        run: npm run test:electron
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a npm run test:electron
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a npm run test:packaged
