@@ -7,7 +7,7 @@
 **Cast a URL. Haul back the whole template.**
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
-![Platform: Windows](https://img.shields.io/badge/platform-Windows-blue)
+![Platform: Windows | Linux](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue)
 ![Electron + TypeScript](https://img.shields.io/badge/built%20with-Electron%20%2B%20TypeScript-f0955a)
 
 </div>
@@ -34,8 +34,12 @@ Get the latest build from the [Releases](../../releases) page:
 | --- | --- |
 | `Trawler-Setup-x.y.z.exe` | Installer. Per-user by default, you choose the folder. |
 | `Trawler-x.y.z-portable.exe` | No install. Keeps its data in a `TrawlerData` folder next to it. |
+| `trawler_x.y.z_amd64.deb` | Ubuntu and Debian. Install with `sudo apt install ./trawler_x.y.z_amd64.deb`. Recommended on Linux. |
+| `Trawler-x.y.z.AppImage` | Other Linux distributions, no install. Make it executable, then run it. |
 
 > **The builds are not code-signed.** Windows SmartScreen shows a warning the first time: click *More info*, then *Run anyway*.
+
+> **Prefer the `.deb` on Ubuntu 24.04 and newer.** Those systems block the browser sandbox for unpackaged apps, so the AppImage starts without it there. The sandbox protects you from harmful pages, and the `.deb` keeps it on.
 
 ## How to use it
 
@@ -66,7 +70,7 @@ npm run typecheck
 npm start               # build the main process and launch the app
 npm run test:electron   # real Electron tests
 npm run test:e2e        # UI end-to-end tests
-npm run dist            # installer + portable exe in release/
+npm run dist            # packages for this system in release/
 ```
 
 Built with Electron, TypeScript, React and Vite. Building, packaging and headless details are in [docs/BUILDING.md](docs/BUILDING.md). The design is in [docs/development/design.md](docs/development/design.md).

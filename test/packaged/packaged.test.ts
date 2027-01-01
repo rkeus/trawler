@@ -16,12 +16,12 @@ let cdn: FixtureServer;
 let site: FixtureServer;
 let spa: FixtureServer;
 beforeAll(async () => {
-  // a stale release/win-unpacked would test old code
+  // a stale unpacked app would test old code
   if (!process.env.TRAWLER_EXE) {
     const asar = statSync(path.join(path.dirname(PACKAGED_EXE), 'resources', 'app.asar'), { throwIfNoEntry: false });
     const bundle = statSync(path.join(ROOT, 'out', 'main', 'index.cjs'), { throwIfNoEntry: false });
     if (!asar || !bundle || asar.mtimeMs < bundle.mtimeMs) {
-      throw new Error('release/win-unpacked is older than out/main/index.cjs: run npm run pack');
+      throw new Error(`${path.dirname(PACKAGED_EXE)} is missing or older than out/main/index.cjs: run npm run pack`);
     }
   }
   cdn = await startFixtureServer(() => cdnSite());
@@ -43,7 +43,7 @@ async function withPackaged<T>(profile: string, fn: (run: AppRun) => Promise<T>)
   }
 }
 
-describe('Trawler packaged app (release/win-unpacked)', () => {
+describe('Trawler packaged app', () => {
   it('is really the packaged app', async () => {
     await withPackaged(await makeTmpDir('pk-profile'), async (run) => {
       expect(await run.app.evaluate(({ app }) => app.isPackaged)).toBe(true);
