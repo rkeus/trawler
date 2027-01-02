@@ -12,6 +12,7 @@ import {
   normalizeUrl,
   shouldCrawl,
   shouldFetchLinkedFile,
+  parseRobots,
   type CrawlFilter,
   type Scope,
 } from '../core';
@@ -20,7 +21,8 @@ import type { AssetKind } from '../shared/types';
 import type { BlobStore } from './blob-store';
 import { backoffMs, isRetryableStatus } from './fetcher';
 import { AdaptivePool } from './pool';
-import { loadRobots } from './robots-loader';
+import { loadRobotsText } from './robots-loader';
+import type { DoneEntry, ResumeStore } from './resume-store';
 import { sleep } from './sleep';
 import { decodeBody, declareUtf8, type DecodedText } from './text';
 import {
@@ -51,6 +53,8 @@ export interface CrawlRecord {
   bytes: number;
   /** download mode */
   blobId?: string;
+  /** resumed download: the body is this file of the copy (absolute path), not in the blob store */
+  placedFile?: string;
   /** analyze mode: pages and CSS bodies */
   body?: Buffer;
   referrers: string[];
@@ -68,7 +72,8 @@ export interface ResolvedSeed {
   requested: string;
   /** normalized final URL; defines the crawl scope */
   start: string;
-  response: FetchedResource;
+  /** absent when a resumed download already has the start page */
+  response?: FetchedResource;
 }
 
 export interface CrawlOptions {
@@ -92,6 +97,10 @@ export interface CrawlOptions {
   seedCapture?: CaptureResult;
   /** called once when the crawl halts on a fatal error, so the caller can abort requests in flight */
   onHalt?: () => void;
+  /** saves every finished URL; what an earlier run saved there is not requested again */
+  resume?: ResumeStore;
+  /** where the body of a saved URL is; undefined when it is lost and the URL must be requested again */
+  locateBody?: (entry: DoneEntry) => Promise<{ placedFile?: string } | undefined>;
 }
 
 export interface CrawlResult {
@@ -108,6 +117,8 @@ export interface CrawlResult {
   counters: ProgressCounters;
 }
 
+const OUT_OF_SCOPE = 'Redirects outside the crawl scope';
+
 /** asset kinds that are broken when the server answers with an HTML page */
 const NEVER_HTML: ReadonlySet<AssetKind> = new Set(['css', 'js', 'image', 'font', 'media']);
 
@@ -123,7 +134,7 @@ export class SeedError extends Error {
 }
 
 /** Fetches the start URL. Cancellation is rethrown as the aborted FetchError, other failures as SeedError. */
-export async function resolveSeed(fetcher: Fetcher, seedUrl: string): Promise<ResolvedSeed> {
+export async function resolveSeed(fetcher: Fetcher, seedUrl: string): Promise<ResolvedSeed & { response: FetchedResource }> {
   const requested = normalizeUrl(seedUrl);
   if (!requested) throw new SeedError(`Invalid start URL: ${seedUrl}`);
   try {
@@ -166,6 +177,13 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
   // render tasks run in their own pool, so pages waiting for a browser window do not hold fetch slots
   const renderPool = new AdaptivePool({ concurrency: settings.renderConcurrency, delayMs: settings.requestDelayMs });
   let rendersStarted = 0;
+  /** links found in a stored page or stylesheet, for the journal */
+  const refsOf = new WeakMap<CrawlRecord, { assets: [string, AssetKind][]; links: string[] }>();
+  /** URLs the browser requested before a redirect led to the record */
+  const requestedAs = new WeakMap<CrawlRecord, string>();
+  /** a page link whose render showed a file: the file request that follows reports the outcome */
+  const handedOver = new WeakSet<CrawlRecord>();
+  const blocked = new WeakSet<CrawlRecord>();
 
   // `halt` stops new work on cancel or on the first fatal (non-network) error, e.g. a full disk.
   const halt = new AbortController();
@@ -174,7 +192,15 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
   else signal.addEventListener('abort', onAbort, { once: true });
   let fatal: { error: unknown } | undefined;
 
-  const robots = settings.respectRobotsTxt ? await loadRobots(fetcher, scope.origin, opts.robotsAgent ?? 'trawler') : ALLOW_ALL;
+  const journal = opts.resume;
+  const saved = journal?.journal;
+  let robotsText: string | null = null;
+  if (settings.respectRobotsTxt) {
+    // the rules of the first run stay: a server that is down now must not turn blocked pages into allowed ones
+    robotsText = saved?.robots !== undefined ? saved.robots : await loadRobotsText(fetcher, scope.origin);
+    if (journal && saved?.robots === undefined && !halt.signal.aborted) await journal.append({ t: 'robots', text: robotsText });
+  }
+  const robots = robotsText === null ? ALLOW_ALL : parseRobots(robotsText, opts.robotsAgent ?? 'trawler');
   const filter: CrawlFilter = { scope, exclude: compileExcludePatterns(settings.excludePatterns), robots };
   const frontier = new Frontier({ maxDepth: settings.maxDepth, maxPages: settings.maxPages });
 
@@ -342,6 +368,7 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
     }
     if (err.reason === 'blocked') {
       rec.skipped = err.message;
+      blocked.add(rec);
       localBlocked++;
       emit({ type: 'log', level: 'warn', message: err.message, url: rec.url });
       return;
@@ -352,6 +379,42 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
     if (err.reason === 'aborted') return;
     counters.errors++;
     emit({ type: 'log', level: 'error', message: err.message, url: rec.url });
+  }
+
+  /** Saves the outcome of a URL. Cancelled and locally blocked ones are left out: nothing is known about them. */
+  async function remember(rec: CrawlRecord, queuedAsPage: boolean): Promise<void> {
+    if (!journal || fatal || rec.errorReason === 'aborted') return;
+    try {
+      if (rec.error) {
+        const { url, kind, depth, referrers } = rec;
+        await journal.append({ t: 'failed', url, queuedAsPage, linked: linkedFiles.has(rec), kind, depth, referrers });
+        return;
+      }
+      if (blocked.has(rec) || (!rec.skipped && !rec.fetched)) return;
+      const refs = refsOf.get(rec);
+      const alias = requestedAs.get(rec);
+      await journal.append({
+        t: 'done',
+        url: rec.url,
+        finalUrl: rec.finalUrl,
+        aliases: alias ? [alias] : [],
+        queuedAsPage,
+        isPage: rec.isPage,
+        kind: rec.kind,
+        depth: rec.depth,
+        status: rec.status,
+        ...(rec.contentType ? { contentType: rec.contentType } : {}),
+        bytes: rec.bytes,
+        ...(rec.blobId ? { blobId: rec.blobId } : {}),
+        ...(rec.duplicate ? { duplicate: true } : {}),
+        ...(rec.skipped ? { skipped: rec.skipped } : {}),
+        referrers: rec.referrers,
+        assets: refs?.assets ?? [],
+        links: refs?.links ?? [],
+      });
+    } catch (err) {
+      fail(rec, err); // e.g. a full disk
+    }
   }
 
   const cancelled = (url: string): FetchError => new FetchError('Cancelled', url, 'aborted');
@@ -402,18 +465,19 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
   }
 
   /** Adopts a response the browser already loaded, so it is not fetched again. */
-  async function adopt(r: CapturedResponse, referrer: string): Promise<void> {
-    if (halted() || r.status < 200 || r.status >= 300) return;
+  async function adopt(r: CapturedResponse, referrer: string): Promise<CrawlRecord | undefined> {
+    if (halted() || r.status < 200 || r.status >= 300) return undefined;
     const body = r.body;
     // omitted or large bodies are not adopted: fetched with streaming if referenced
-    if (body === undefined || body.length > settings.memoryBodyLimitBytes) return;
+    if (body === undefined || body.length > settings.memoryBodyLimitBytes) return undefined;
     const n = normalizeUrl(r.url);
-    if (!n) return;
+    if (!n) return undefined;
     const url = canon(n);
-    if (find(url)) return;
-    if (!isSameHost(url) && !allowExternal(url)) return;
+    const existing = find(url);
+    if (existing) return existing;
+    if (!isSameHost(url) && !allowExternal(url)) return undefined;
     const kind = kindFromUrl(url, r.contentType);
-    if (kind === 'page') return; // documents (iframes) are crawled as pages
+    if (kind === 'page') return undefined; // documents (iframes) are crawled as pages
     const rec = newRecord(url, kind, false, 0, referrer);
     records.set(url, rec);
     counters.assetsQueued++;
@@ -421,6 +485,7 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
     if (requested && canon(requested) !== url && !find(canon(requested))) {
       aliases.set(canon(requested), url);
       landed.set(canon(requested), rec); // a later ref to the pre-redirect URL is not fetched again
+      requestedAs.set(rec, canon(requested));
     }
     const res: FetchedResource = {
       url,
@@ -434,8 +499,11 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
     accept(rec, res, url);
     await store(rec, res, kind === 'css');
     if (kind === 'css') {
-      for (const ref of extractCssRefs(decodeBody(body, r.contentType).text, url)) enqueueAsset(ref.url, ref.kind, url);
+      const refs = extractCssRefs(decodeBody(body, r.contentType).text, url);
+      refsOf.set(rec, { assets: refs.map((ref) => [ref.url, ref.kind]), links: [] });
+      for (const ref of refs) enqueueAsset(ref.url, ref.kind, url);
     }
+    await remember(rec, false);
     counters.assetsDone++;
     progress();
   }
@@ -443,7 +511,7 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
   async function handleCapture(rec: CrawlRecord, cap: CaptureResult): Promise<void> {
     const final = canon(normalizeUrl(cap.finalUrl) ?? rec.url);
     if (final !== rec.url && !inScope(final, scope)) {
-      rec.skipped = `Redirects outside the crawl scope to ${final}`;
+      rec.skipped = `${OUT_OF_SCOPE} to ${final}`;
       outOfScopeRedirects++;
       return;
     }
@@ -453,6 +521,7 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
       // the link serves a file (PDF, image…), not a page: fetch it through the fetch pool (not a render slot),
       // and give the render back to the analyze budget
       if (opts.kind === 'analyze') rendersStarted--;
+      handedOver.add(rec);
       tasks.push(pool.run(() => fetchFileFallback(rec), halt.signal));
       return;
     }
@@ -478,12 +547,22 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
     };
     if (!accept(rec, res, final)) return;
     await store(rec, res, true);
-    for (const r of cap.resources) await adopt(r, rec.finalUrl);
+    const adopted: [string, AssetKind][] = [];
+    for (const r of cap.resources) {
+      const a = await adopt(r, rec.finalUrl);
+      if (a && !a.isPage) adopted.push([a.url, a.kind]);
+    }
     // refs from the served document plus the rendered DOM (JS-inserted images, SPA links)
     const served = extractHtmlRefs(cap.html, rec.finalUrl);
     const live = extractHtmlRefs(cap.renderedHtml, rec.finalUrl);
-    for (const a of [...served.assets, ...live.assets]) enqueueAsset(a.url, a.kind, rec.finalUrl);
-    for (const p of [...served.pages, ...live.pages]) enqueueLink(p.url, rec.depth + 1, rec.finalUrl);
+    follow(rec, [...adopted, ...[...served.assets, ...live.assets].map((a): [string, AssetKind] => [a.url, a.kind])], [...served.pages, ...live.pages].map((p) => p.url));
+  }
+
+  /** Queues everything a page refers to. */
+  function follow(rec: CrawlRecord, assets: [string, AssetKind][], links: string[]): void {
+    if (journal) refsOf.set(rec, { assets: [...new Map(assets)], links: [...new Set(links)] });
+    for (const [url, kind] of assets) enqueueAsset(url, kind, rec.finalUrl);
+    for (const url of links) enqueueLink(url, rec.depth + 1, rec.finalUrl);
   }
 
   async function fetchFileFallback(rec: CrawlRecord): Promise<void> {
@@ -493,13 +572,14 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
     } catch (err) {
       fail(rec, err);
     }
+    await remember(rec, true);
   }
 
   async function fetchPageStatic(rec: CrawlRecord, prefetched?: FetchedResource): Promise<void> {
     const res = prefetched ?? (await fetcher.fetch(rec.url));
     const final = canon(normalizeUrl(res.finalUrl) ?? rec.url);
     if (final !== rec.url && !inScope(final, scope)) {
-      rec.skipped = `Redirects outside the crawl scope to ${final}`;
+      rec.skipped = `${OUT_OF_SCOPE} to ${final}`;
       outOfScopeRedirects++;
       return;
     }
@@ -514,8 +594,7 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
     await store(rec, res, true);
     const { text } = await textOf(res);
     const parsed = extractHtmlRefs(text, rec.finalUrl);
-    for (const a of parsed.assets) enqueueAsset(a.url, a.kind, rec.finalUrl);
-    for (const p of parsed.pages) enqueueLink(p.url, rec.depth + 1, rec.finalUrl);
+    follow(rec, parsed.assets.map((a) => [a.url, a.kind]), parsed.pages.map((p) => p.url));
   }
 
   async function fetchPage(
@@ -539,6 +618,7 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
       else fail(rec, err);
     } finally {
       spares.delete(rec);
+      if (!handedOver.has(rec)) await remember(rec, true);
       counters.pagesDone++;
       progress();
     }
@@ -566,7 +646,8 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
     await store(rec, res, isCss);
     if (isCss) {
       const { text } = await textOf(res);
-      for (const ref of extractCssRefs(text, rec.finalUrl)) enqueueAsset(ref.url, ref.kind, rec.finalUrl);
+      const refs = extractCssRefs(text, rec.finalUrl);
+      follow(rec, refs.map((ref) => [ref.url, ref.kind]), []);
     }
   }
 
@@ -580,11 +661,85 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
       else fail(rec, err);
     } finally {
       spares.delete(rec);
+      await remember(rec, false);
       counters.assetsDone++;
       progress();
     }
   }
 
+  /**
+   * A resumed download: takes over every saved URL first, so links to them find a record and nothing is requested
+   * twice. Then the failed URLs get their places back, and the saved links lead to what was never reached.
+   */
+  async function restore(from: NonNullable<typeof saved>): Promise<() => void> {
+    const entries = [...from.done.values()].filter((e) => !e.duplicate);
+    const bodies = new Map<DoneEntry, { placedFile?: string } | undefined>();
+    const readers = new AdaptivePool({ concurrency: 8 });
+    await Promise.all(
+      entries.filter((e) => e.blobId).map((e) => readers.run(async () => void bodies.set(e, await opts.locateBody?.(e)))),
+    );
+    const kept: [CrawlRecord, DoneEntry][] = [];
+    const take = (e: DoneEntry, body: { placedFile?: string } | undefined): void => {
+      if (find(e.url)) return;
+      const rec: CrawlRecord = {
+        ...newRecord(e.url, e.kind, e.isPage, e.depth),
+        finalUrl: e.finalUrl,
+        fetched: !e.skipped,
+        status: e.status,
+        bytes: e.bytes,
+        referrers: [...e.referrers],
+        ...(e.contentType ? { contentType: e.contentType } : {}),
+        ...(e.blobId ? { blobId: e.blobId } : {}),
+        ...(body?.placedFile ? { placedFile: body.placedFile } : {}),
+        ...(e.duplicate ? { duplicate: true } : {}),
+        ...(e.skipped ? { skipped: e.skipped } : {}),
+      };
+      records.set(rec.url, rec);
+      if (e.queuedAsPage) {
+        frontier.add(rec.url, rec.depth);
+        counters.pagesQueued++;
+        counters.pagesDone++;
+      } else {
+        counters.assetsQueued++;
+        counters.assetsDone++;
+      }
+      if (e.skipped?.startsWith(OUT_OF_SCOPE)) outOfScopeRedirects++;
+      if (e.skipped) return;
+      counters.bytes += e.bytes;
+      if (e.finalUrl !== e.url) {
+        aliases.set(e.url, e.finalUrl);
+        if (!e.duplicate) landed.set(e.finalUrl, rec);
+      }
+      for (const alias of e.aliases) {
+        aliases.set(alias, e.finalUrl);
+        landed.set(alias, rec);
+      }
+      if (!e.duplicate) kept.push([rec, e]);
+    };
+    for (const e of entries) {
+      const body = bodies.get(e);
+      if (e.skipped || body) take(e, body);
+    }
+    // a second URL of a page or file counts only while the first one is there
+    for (const e of from.done.values()) if (e.duplicate && find(e.finalUrl)) take(e, undefined);
+    if (kept.length > 0) emit({ type: 'log', level: 'info', message: `Continuing: ${kept.length} file(s) are already here.` });
+    progress();
+    return () => {
+      for (const f of from.failed.values()) {
+        const [first = '', ...others] = f.referrers;
+        if (f.queuedAsPage) enqueuePage(f.url, f.depth, first);
+        else enqueueAsset(f.url, f.kind, first, f.linked);
+        const rec = find(f.url);
+        for (const r of others) if (rec) addReferrer(rec, r);
+      }
+      for (const [rec, e] of kept) {
+        for (const [url, kind] of e.assets) enqueueAsset(url, kind, rec.finalUrl);
+        for (const url of e.links) enqueueLink(url, rec.depth + 1, rec.finalUrl);
+      }
+    };
+  }
+
+  const queueMissing = saved && saved.done.size + saved.failed.size > 0 ? await restore(saved) : undefined;
   const start = canon(seed.start);
   const requested = canon(seed.requested);
   const startUrl = new URL(start);
@@ -601,6 +756,7 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
     const n = normalizeUrl(extra);
     if (n) enqueuePage(n, 0);
   }
+  queueMissing?.();
 
   try {
     while (tasks.length > 0) await Promise.allSettled(tasks.splice(0));

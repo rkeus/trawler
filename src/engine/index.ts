@@ -10,6 +10,7 @@ export { FetchCache } from './fetch-cache';
 export { BlobStore, type BlobWriter } from './blob-store';
 export { createLocalNetworkGuard, isLocalAddress, type LocalNetworkGuardOptions } from './local-network';
 export { loadRobots } from './robots-loader';
+export { readResumeState, ResumeError, ResumeStore, type ResumeState } from './resume-store';
 export { crawl, resolveSeed, SeedError, type CrawlOptions, type CrawlRecord, type CrawlResult, type ResolvedSeed } from './crawl';
 export { rewriteJsAbsoluteUrls } from './rewrite-js';
 export { finalize, type FinalizeOptions, type FinalizeResult, type FinalizeProgress } from './finalize';
@@ -36,5 +37,5 @@ export {
 export { startPreviewServer, type PreviewOptions, type PreviewServer } from './preview-server';
 export { createStaticVerifier } from './static-verifier';
 export { buildAnalysisReport, type AnalysisReport } from './analysis';
-export { runJob, type JobRequest, type JobPorts, type JobControl, type JobResult } from './job';
+export { runJob, resumeRequest, type ResumeOffer, type JobRequest, type JobPorts, type JobControl, type JobResult } from './job';
 export { TRAWLER_VERSION } from './version';

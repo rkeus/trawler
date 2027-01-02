@@ -1,14 +1,15 @@
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { normalizeUrl } from '../core';
 import type { Settings } from '../shared/settings';
 import type { Detection } from '../shared/types';
 import { buildAnalysisReport, type AnalysisReport } from './analysis';
 import { BlobStore } from './blob-store';
-import { crawl, resolveSeed, type CrawlResult } from './crawl';
+import { crawl, resolveSeed, type CrawlResult, type ResolvedSeed } from './crawl';
 import { detectArchitecture } from './detect-architecture';
 import { createFetcher } from './fetcher';
-import { finalize, type FinalizeProgress } from './finalize';
-import { collectErrors, writeManifest, writeReport, type Manifest } from './manifest';
+import { finalize, isRewritten, type FinalizeProgress } from './finalize';
+import { collectErrors, readManifest, writeManifest, writeReport, type Manifest } from './manifest';
 import {
   filesToProtect,
   inspectOutputDir,
@@ -20,6 +21,7 @@ import {
 } from './output-dir';
 import { AdaptivePool } from './pool';
 import { startPreviewServer } from './preview-server';
+import { hashFile, readResumeState, ResumeError, ResumeStore, type DoneEntry } from './resume-store';
 import type {
   CaptureResult,
   Capturer,
@@ -43,6 +45,8 @@ export interface JobRequest {
   settings: Settings;
   /** resolves settings.nonEmptyFolder === 'ask' (the UI asks the user) */
   folderPolicy?: ConcreteFolderPolicy;
+  /** continue the unfinished download with this id in `outputDir`; build the request with resumeRequest() */
+  resumeId?: string;
 }
 
 export interface JobPorts {
@@ -74,9 +78,70 @@ export interface JobResult {
   warnings: string[];
   /** set when status is "failed" */
   error?: string;
+  /** present when the download can be continued, or its failed files retried */
+  resume?: ResumeOffer;
+}
+
+export interface ResumeOffer {
+  id: string;
+  seedUrl: string;
 }
 
 class JobError extends Error {}
+
+/** What continuing an unfinished download must be started with. Throws ResumeError when it cannot be continued. */
+export async function resumeRequest(
+  outputDir: string,
+  /** refuses another download that has taken over the folder since */
+  id?: string,
+): Promise<Pick<JobRequest, 'seedUrl' | 'settings'> & { resumeId: string }> {
+  const state = await readResumeState(path.resolve(outputDir));
+  if (!state || (id !== undefined && state.id !== id)) throw new ResumeError();
+  return { seedUrl: state.seedUrl, settings: state.settings, resumeId: state.id };
+}
+
+/** Finds the bodies an earlier run stored: in the blob store, or as unchanged files of the copy. */
+function bodyLocator(outputDir: string, blobs: BlobStore, store: ResumeStore, settings: Settings) {
+  const placed = new Map([...store.journal.placed.values()].map((p) => [p.url, p]));
+  const checked = new Map<string, Promise<boolean>>();
+  const isWhole = (id: string): Promise<boolean> => {
+    let check = checked.get(id);
+    if (!check) {
+      check = (async () => {
+        if ((await hashFile(blobs.pathOf(id))) === id) return true;
+        await fs.rm(blobs.pathOf(id), { force: true }); // cut off by a crash: make room for a new one
+        return false;
+      })();
+      checked.set(id, check);
+    }
+    return check;
+  };
+  return async (e: DoneEntry): Promise<{ placedFile?: string } | undefined> => {
+    const at = placed.get(e.finalUrl);
+    if (at && !isRewritten(e, settings)) {
+      const file = path.join(outputDir, ...at.path.split('/'));
+      if (await fs.stat(file).then((s) => s.isFile(), () => false)) return { placedFile: file };
+    }
+    return e.blobId && (await isWhole(e.blobId)) ? {} : undefined;
+  };
+}
+
+/** Lowercased paths of files that differ from what Trawler wrote. */
+async function findEdited(outputDir: string, store: ResumeStore): Promise<Set<string>> {
+  const edited = new Set<string>();
+  const readers = new AdaptivePool({ concurrency: 8 });
+  await Promise.all(
+    [...store.journal.placed.values()].map((p) =>
+      readers.run(async () => {
+        const now = await hashFile(path.join(outputDir, ...p.path.split('/')));
+        if (now !== undefined && now !== p.sha1) edited.add(p.path.toLowerCase());
+      }),
+    ),
+  );
+  return edited;
+}
+
+const listed = (paths: string[]): string => `${paths.slice(0, 5).join(', ')}${paths.length > 5 ? ', ...' : ''}`;
 
 /** Which failures leave open whether a file of the previous mirror still exists on the server. */
 function staleCheck(result: CrawlResult): StaleCheck {
@@ -125,9 +190,32 @@ export async function runJob(req: JobRequest, ports: JobPorts, control: JobContr
   let detection: Detection | undefined;
   let outputDir: string | undefined;
   let blobStore: BlobStore | undefined;
+  /** the mirror that was in the folder before this download */
   let previous: Manifest | undefined;
+  /** everything Trawler knows to be in the folder */
+  let tracked: Manifest | undefined;
+  let store: ResumeStore | undefined;
   let result: CrawlResult | undefined;
   const placed: FinalizeProgress = { files: [] };
+
+  /** the fields of a manifest that only carries a file list */
+  const manifestHead = (): Omit<Manifest, 'files'> => ({
+    trawlerVersion: TRAWLER_VERSION,
+    seedUrl: req.seedUrl,
+    basePath: '/',
+    startedAt,
+    finishedAt: startedAt,
+    mode,
+    settings,
+    status: 'done',
+    warnings: [],
+    errors: [],
+  });
+  const offer = async (): Promise<ResumeOffer | undefined> => {
+    if (!store) return undefined;
+    await store.close().catch(() => undefined);
+    return { id: store.state.id, seedUrl: store.state.seedUrl };
+  };
 
   const manifestBase = (status: JobStatus) => ({
     trawlerVersion: TRAWLER_VERSION,
@@ -150,8 +238,9 @@ export async function runJob(req: JobRequest, ports: JobPorts, control: JobContr
       warnings.push('Architecture detection needs the built-in browser; using static mode.');
     }
     mode = settings.mode === 'js' ? 'js' : 'static';
+    const resuming = req.kind === 'download' && req.resumeId !== undefined;
     if (req.kind === 'download' && !req.outputDir) throw new JobError('Choose an output folder first.');
-    const wantDetection = Boolean(ports.capturer) && (settings.mode === 'auto' || req.kind === 'analyze');
+    const wantDetection = !resuming && Boolean(ports.capturer) && (settings.mode === 'auto' || req.kind === 'analyze');
 
     const pool = new AdaptivePool({ concurrency: settings.concurrency, delayMs: settings.requestDelayMs });
     const baseFetcher = createFetcher({
@@ -172,13 +261,25 @@ export async function runJob(req: JobRequest, ports: JobPorts, control: JobContr
     const fetcher = ports.decorateFetcher ? ports.decorateFetcher(baseFetcher, fetchAbort.signal) : baseFetcher;
 
     phase(wantDetection ? 'detecting' : 'crawling');
+    if (resuming) {
+      outputDir = path.resolve(req.outputDir!);
+      store = await ResumeStore.open(outputDir, req.resumeId!);
+      mode = store.state.mode;
+      if (mode === 'js' && !ports.capturer) {
+        throw new JobError('JS mode needs the built-in browser, which is only available in the desktop app.');
+      }
+      detection = store.state.detection;
+      if (detection) emit({ type: 'detection', detection, mode });
+    }
     // the start URL must load before the output folder is touched
-    const seed = await resolveSeed(fetcher, req.seedUrl);
+    const hasStart = store?.journal.done.has(store.state.start) ?? false;
+    const loaded = hasStart ? undefined : await resolveSeed(fetcher, req.seedUrl);
+    const seed: ResolvedSeed = loaded ?? { requested: store!.state.requested, start: store!.state.start };
 
     let seedCapture: CaptureResult | undefined;
     if (wantDetection) {
       try {
-        const found = await detectArchitecture(seed, ports.capturer!, settings, fetchAbort.signal);
+        const found = await detectArchitecture(loaded!, ports.capturer!, settings, fetchAbort.signal);
         detection = found.detection;
         seedCapture = found.capture;
         if (settings.mode === 'auto') mode = detection.verdict === 'static' ? 'static' : 'js';
@@ -195,11 +296,32 @@ export async function runJob(req: JobRequest, ports: JobPorts, control: JobContr
     let policy: ConcreteFolderPolicy | undefined;
     if (req.kind === 'download') {
       outputDir = path.resolve(req.outputDir!);
-      policy = await resolveFolderPolicy(req, outputDir);
-      previous = await prepareOutputDir(outputDir, policy);
+      if (store) {
+        policy = store.state.policy;
+        tracked = await readManifest(outputDir);
+        previous = { ...manifestHead(), files: store.state.previousFiles };
+      } else {
+        policy = await resolveFolderPolicy(req, outputDir);
+        previous = tracked = await prepareOutputDir(outputDir, policy);
+      }
       blobStore = new BlobStore(path.join(outputDir, '_trawler', 'blobs'));
-      await blobStore.clear(); // never reuse bodies from an interrupted earlier run
+      if (!store) await blobStore.clear(); // bodies of another download
       await blobStore.init();
+      if (!store && settings.keepResumeData) {
+        store = await ResumeStore.create(outputDir, {
+          seedUrl: req.seedUrl,
+          requested: seed.requested,
+          start: seed.start,
+          startedAt,
+          mode,
+          ...(detection ? { detection } : {}),
+          settings,
+          policy,
+          previousFiles: previous?.files ?? [],
+        });
+      } else if (!store) {
+        await fs.rm(path.join(outputDir, '_trawler', 'resume'), { recursive: true, force: true });
+      }
     }
 
     result = await crawl({
@@ -216,6 +338,7 @@ export async function runJob(req: JobRequest, ports: JobPorts, control: JobContr
       ...(mode === 'js' && seedCapture ? { seedCapture } : {}),
       onHalt: () => fetchAbort.abort(),
       ...(blobStore ? { blobStore } : {}),
+      ...(store ? { resume: store, locateBody: bodyLocator(outputDir!, blobStore!, store, settings) } : {}),
     });
     warnings.push(...result.warnings);
 
@@ -234,19 +357,40 @@ export async function runJob(req: JobRequest, ports: JobPorts, control: JobContr
     }
 
     phase('rewriting');
+    const edited = resuming ? await findEdited(outputDir!, store!) : new Set<string>();
+    const ownBefore = [...(store?.journal.placed.values() ?? [])].filter((p) => !edited.has(p.path.toLowerCase()));
+    const replaceable = [
+      ...(policy === 'overwrite' && previous && !signal.aborted ? previous.files.map((f) => f.path) : []),
+      ...ownBefore.map((p) => p.path),
+    ];
     const fin = await finalize({
       outputDir: outputDir!,
       crawl: result,
       blobStore: blobStore!,
       settings,
       progress: placed,
-      ...(policy === 'overwrite' && previous && !signal.aborted
-        ? { previousPaths: new Set(previous.files.map((f) => f.path.toLowerCase())) }
+      ...(replaceable.length > 0 || policy === 'overwrite'
+        ? { previousPaths: new Set(replaceable.map((p) => p.toLowerCase()).filter((p) => !edited.has(p))) }
         : {}),
+      ...(store ? { resume: store, edited } : {}),
     });
-    await blobStore!.clear();
+    if (fin.keptEdited.length > 0) {
+      warnings.push(`Kept ${fin.keptEdited.length} file(s) you changed: ${listed(fin.keptEdited)}`);
+    }
     const errors = collectErrors(result);
     const status: JobStatus = signal.aborted ? 'cancelled' : errors.length > 0 ? 'done_with_errors' : 'done';
+
+    // files of an earlier run that have a new place now (the copy's root folder can move)
+    const placedNow = new Set(fin.files.map((f) => f.path.toLowerCase()));
+    const urlsNow = new Set(fin.files.map((f) => f.url));
+    const moved = ownBefore.filter((p) => urlsNow.has(p.url) && !placedNow.has(p.path.toLowerCase()));
+    if (moved.length > 0) {
+      const gone = new Set(moved.map((p) => p.path.toLowerCase()));
+      const isGone = (f: { path: string }): boolean => gone.has(f.path.toLowerCase());
+      await removeStaleFiles(outputDir!, { ...manifestHead(), files: moved.map((p) => ({ ...p, aliases: [], status: 0, bytes: 0, kind: 'other' })) }, []);
+      if (tracked) tracked = { ...tracked, files: tracked.files.filter((f) => !isGone(f)) };
+      if (previous) previous = { ...previous, files: previous.files.filter((f) => !isGone(f)) };
+    }
 
     let files = fin.files;
     if (status !== 'cancelled' && policy === 'overwrite' && previous) {
@@ -255,18 +399,24 @@ export async function runJob(req: JobRequest, ports: JobPorts, control: JobContr
       if (kept.length > 0) {
         warnings.push(`Kept ${kept.length} file(s) of the previous mirror, because the server failed for some requests.`);
       }
-      const { failed } = await removeStaleFiles(outputDir!, previous, [...fin.files, ...kept].map((f) => f.path));
+      const { failed } = await removeStaleFiles(outputDir!, previous, [
+        ...[...fin.files, ...kept].map((f) => f.path),
+        ...edited,
+        ...ownBefore.map((p) => p.path),
+      ]);
       files = mergeFileLists({ ...previous, files: kept }, fin.files);
       if (failed.length > 0) {
-        const shown = failed.slice(0, 5).join(', ');
-        warnings.push(
-          `Could not remove ${failed.length} file(s) of the previous mirror: ${shown}${failed.length > 5 ? ', ...' : ''}`,
-        );
+        warnings.push(`Could not remove ${failed.length} file(s) of the previous mirror: ${listed(failed)}`);
         // what is still on disk stays tracked
         files = mergeFileLists({ ...previous, files: previous.files.filter((f) => failed.includes(f.path)) }, files);
       }
+      if (resuming && tracked) {
+        // files of this download that could not be fetched again this time
+        const own = new Set([...store!.journal.placed.keys()].map((p) => p.toLowerCase()));
+        files = mergeFileLists({ ...tracked, files: tracked.files.filter((f) => own.has(f.path.toLowerCase())) }, files);
+      }
     } else {
-      files = mergeFileLists(previous, fin.files);
+      files = mergeFileLists(resuming ? { ...manifestHead(), files: mergeFileLists(previous, tracked?.files ?? []) } : previous, fin.files);
     }
 
     let verify: VerifyReport | undefined;
@@ -291,6 +441,16 @@ export async function runJob(req: JobRequest, ports: JobPorts, control: JobContr
 
     const manifestPath = await writeManifest(outputDir!, { ...manifestBase(status), basePath: fin.rootPath, warnings, files });
     await writeReport(outputDir!, { status, warnings, ...(verify ? { verify } : {}) });
+    // last, so a crash during the verification can still be resumed; what cannot be deleted now does no harm
+    if (store && status !== 'done') {
+      // what is left to fetch may need the originals again; files copied as they are can be reused from the copy
+      const originals = [...result.records.values()].filter((r) => r.blobId && isRewritten(r, settings));
+      await blobStore!.prune(new Set(originals.map((r) => r.blobId!))).catch(() => undefined);
+    } else {
+      await store?.remove().catch(() => undefined);
+      await blobStore!.clear().catch(() => undefined);
+    }
+    const resume = status === 'done' ? undefined : await offer();
     phase('done');
     return {
       kind: 'download',
@@ -303,12 +463,14 @@ export async function runJob(req: JobRequest, ports: JobPorts, control: JobContr
       counters: result.counters,
       ...(verify ? { verify } : {}),
       warnings,
+      ...(resume ? { resume } : {}),
     };
   } catch (err) {
     const cancelled = signal.aborted;
     const message = err instanceof Error ? err.message : String(err);
     if (!cancelled) emit({ type: 'log', level: 'error', message });
-    await blobStore?.clear().catch(() => undefined); // do not leave temporary bodies behind
+    if (!store) await blobStore?.clear().catch(() => undefined); // do not leave temporary bodies behind
+    const resume = await offer();
 
     // keep track of files that were already placed (spec §7: partial manifest)
     let manifestPath: string | undefined;
@@ -318,7 +480,7 @@ export async function runJob(req: JobRequest, ports: JobPorts, control: JobContr
         ...manifestBase(status),
         basePath: placed.rootPath ?? result.scope.basePath,
         warnings: [...warnings, message],
-        files: mergeFileLists(previous, placed.files),
+        files: mergeFileLists(tracked, placed.files),
       }).catch(() => undefined);
       await writeReport(outputDir, { status, warnings: [...warnings, message] }).catch(() => undefined);
     }
@@ -332,8 +494,10 @@ export async function runJob(req: JobRequest, ports: JobPorts, control: JobContr
       ...(cancelled ? {} : { error: message }),
       ...(outputDir ? { outputDir } : {}),
       ...(manifestPath ? { manifestPath } : {}),
+      ...(resume ? { resume } : {}),
     };
   } finally {
+    await store?.close().catch(() => undefined);
     signal.removeEventListener('abort', onUserAbort);
   }
 }

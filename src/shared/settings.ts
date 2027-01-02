@@ -33,6 +33,8 @@ export interface Settings {
   rewriteJsAbsoluteUrls: boolean;
   nonEmptyFolder: NonEmptyFolderPolicy;
   verifyAfterDownload: boolean;
+  /** keep what an unfinished download needs to continue or to retry its failed files */
+  keepResumeData: boolean;
   historySize: number;
   /** how long the pages and stylesheets an analysis fetched stay reusable by the next download of the same URL; 0 = never */
   analysisCacheTtlMs: number;
@@ -73,6 +75,7 @@ const DEFAULTS: Settings = {
   rewriteJsAbsoluteUrls: false,
   nonEmptyFolder: 'ask',
   verifyAfterDownload: true,
+  keepResumeData: true,
   historySize: 20,
   analysisCacheTtlMs: 1800000,
   analysisCacheMaxBytes: 67108864,
@@ -159,7 +162,8 @@ type BoolKey =
   | 'respectRobotsTxt'
   | 'blockLocalNetwork'
   | 'rewriteJsAbsoluteUrls'
-  | 'verifyAfterDownload';
+  | 'verifyAfterDownload'
+  | 'keepResumeData';
 const BOOL_KEYS: readonly BoolKey[] = [
   'downloadExternal',
   'autoScroll',
@@ -167,6 +171,7 @@ const BOOL_KEYS: readonly BoolKey[] = [
   'blockLocalNetwork',
   'rewriteJsAbsoluteUrls',
   'verifyAfterDownload',
+  'keepResumeData',
 ];
 
 const MODES: readonly Mode[] = ['auto', 'static', 'js'];
