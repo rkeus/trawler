@@ -457,3 +457,37 @@ describe('regressions', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop preview' })).toBeNull());
   });
 });
+
+describe('Resume and Retry failed', () => {
+  const unfinished = (status: 'cancelled' | 'done_with_errors', id: string): JobResult => ({
+    kind: 'download',
+    status,
+    mode: 'static',
+    outputDir: '/out',
+    counters: { pagesDone: 3, pagesQueued: 3, assetsDone: 4, assetsQueued: 4, bytes: 10, errors: status === 'cancelled' ? 0 : 2 },
+    warnings: [],
+    resume: { id, seedUrl: 'https://example.com/' },
+  });
+  const request = (resumeId: string) => ({ kind: 'download', seedUrl: 'https://example.com/', outputDir: '/out', resumeId });
+
+  it('offers the newest download of a folder only, and does not ask about the folder', async () => {
+    const { fake, user } = await open((f) => {
+      f.api.listHistory.mockResolvedValue([historyEntry('new', unfinished('done_with_errors', 'r2')), historyEntry('old', unfinished('cancelled', 'r1'))]);
+      f.api.inspectFolder.mockResolvedValue('non-empty');
+    });
+    const list = await screen.findByRole('list', { name: 'Recent jobs' });
+    expect(within(list).queryByRole('button', { name: 'Resume' })).toBeNull();
+    await user.click(within(list).getByRole('button', { name: 'Retry failed (2)' }));
+    expect(fake.api.startJob).toHaveBeenCalledWith(request('r2'));
+  });
+
+  it('offers it on the result screen and shows why it cannot start', async () => {
+    const { fake, user } = await open((f) => {
+      f.api.lastFinishedJob.mockResolvedValue({ jobId: 'j', result: unfinished('cancelled', 'r1') } satisfies JobFinishedMessage);
+      f.api.startJob.mockRejectedValue(new Error('This download can no longer be continued.'));
+    });
+    await user.click(await screen.findByRole('button', { name: 'Resume' }));
+    expect(fake.api.startJob).toHaveBeenCalledWith(request('r1'));
+    expect((await screen.findByRole('alert')).textContent).toContain('no longer');
+  });
+});

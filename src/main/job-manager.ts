@@ -28,12 +28,24 @@ export interface PortsHandle {
   dispose(): Promise<void>;
 }
 
+/** What is known about a job when it starts. */
+export interface StartedJob {
+  id: string;
+  request: Pick<StartJobRequest, 'kind' | 'seedUrl' | 'outputDir'>;
+  settings: Settings;
+  startedAt: string;
+}
+
 export interface JobManagerDeps {
   /** the saved settings (a fresh copy on every call) */
   settings: () => Settings;
   createPorts: (settings: Settings, seedUrl: string) => PortsHandle | Promise<PortsHandle>;
   /** stores a finished job; returns the stored entry, or undefined when history is off */
   record: (entry: HistoryEntry, settings: Settings) => Promise<HistoryEntry | undefined>;
+  /** a job is about to run; remembered so a crash can be told from a finished job */
+  onStarting?: (job: StartedJob) => Promise<void>;
+  /** the job has been recorded (or its recording failed) */
+  onEnded?: () => Promise<void>;
   onEvent: (msg: JobEventMessage) => void;
   onFinished: (msg: JobFinishedMessage) => void;
   /** test seams */
@@ -220,6 +232,10 @@ export class JobManager {
     let handle: PortsHandle | undefined;
     let result: JobResult;
     try {
+      const { kind, seedUrl, outputDir } = request;
+      await this.deps
+        .onStarting?.({ id: info.jobId, request: { kind, seedUrl, ...(outputDir ? { outputDir } : {}) }, settings, startedAt: info.startedAt })
+        .catch(() => undefined); // best effort, like the history
       handle = await this.deps.createPorts(settings, request.seedUrl);
       const base = handle.ports;
       const decorate = plan.decorate;
@@ -235,6 +251,7 @@ export class JobManager {
         settings,
         ...(request.outputDir ? { outputDir: request.outputDir } : {}),
         ...(request.folderPolicy ? { folderPolicy: request.folderPolicy } : {}),
+        ...(request.resumeId ? { resumeId: request.resumeId } : {}),
       };
       result = await (this.deps.run ?? runJob)(jobRequest, ports, {
         signal: abort.signal,
@@ -271,6 +288,7 @@ export class JobManager {
     } catch {
       // the history is best effort
     }
+    await this.deps.onEnded?.().catch(() => undefined);
     this.active = undefined;
     const finished: JobFinishedMessage = { jobId: info.jobId, result, ...(history ? { history } : {}) };
     this.last = finished;

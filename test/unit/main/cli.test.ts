@@ -45,6 +45,16 @@ describe('parseCliArgs', () => {
     expect(msg([])).toContain('Usage:');
   });
 
+  it('parses --resume, which needs only the folder', () => {
+    expect(parseCliArgs([...base, '--resume', '--out', 'o'])).toEqual({ kind: 'cli', args: { kind: 'download', url: '', out: 'o', resume: true } });
+    const msg = (argv: string[]) => {
+      const r = parseCliArgs([...base, ...argv]);
+      return r.kind === 'error' ? r.message : '';
+    };
+    expect(msg(['--resume'])).toContain('--resume needs --out');
+    expect(msg(['--resume', '--out', 'o', '--mode', 'js'])).toContain('remove --mode');
+  });
+
   it('documents the Windows-safe forms in the usage text', () => {
     const r = parseCliArgs([...base]);
     expect(r.kind === 'error' && r.message).toContain('--url=<url>');

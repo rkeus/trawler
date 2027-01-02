@@ -46,6 +46,7 @@ export const FIELDS: readonly FieldSpec[] = [
   { key: 'blockLocalNetwork', label: 'Block the local network', kind: 'bool', group: 'download' },
   { key: 'rewriteJsAbsoluteUrls', label: 'Rewrite absolute URLs in JS', kind: 'bool', group: 'download' },
   { key: 'verifyAfterDownload', label: 'Verify after download', kind: 'bool', group: 'download' },
+  { key: 'keepResumeData', label: 'Keep data to resume and retry', kind: 'bool', group: 'download' },
   { key: 'nonEmptyFolder', label: 'Folder not empty', kind: 'select', group: 'download', options: FOLDER_OPTIONS },
   { key: 'excludePatterns', label: 'Exclude patterns (regex, one per line)', kind: 'lines', group: 'download' },
   { key: 'extraSeeds', label: 'Extra start URLs (one per line)', kind: 'lines', group: 'download' },

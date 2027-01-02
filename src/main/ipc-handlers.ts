@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { inspectOutputDir } from '../engine';
+import { inspectOutputDir, resumeRequest } from '../engine';
 import type { AppInfo, InvokeContract, InvokeName, IpcErrorCode, IpcReply, StartJobRequest } from '../shared/ipc';
 import type { AppStateStore } from './app-state-store';
 import type { HistoryStore } from './history-store';
@@ -83,6 +83,10 @@ function startRequest(v: unknown): StartJobRequest {
     if (!isRecord(v.settings)) throw new InvalidInputError('settings: expected an object');
     req.settings = v.settings; // every value is validated by resolveSettings
   }
+  if (v.resumeId !== undefined) {
+    if (v.kind !== 'download' || !req.outputDir) throw new InvalidInputError('resumeId: needs a download and its outputDir');
+    req.resumeId = text(v.resumeId, 'resumeId');
+  }
   return req;
 }
 
@@ -119,7 +123,13 @@ export function createHandlers(s: AppServices): Handlers {
     },
     inspectFolder: async (dir) => inspectOutputDir(absolutePath(dir, 'dir')),
     startJob: async (request) => {
-      const req = startRequest(request);
+      let req = startRequest(request);
+      if (req.resumeId) {
+        const { seedUrl, settings } = await resumeRequest(req.outputDir!, req.resumeId);
+        // the folder may come from someone else: it cannot lift the local network block
+        const blockLocalNetwork = settings.blockLocalNetwork || s.settings.snapshot().settings.blockLocalNetwork;
+        req = { ...req, seedUrl, settings: { ...settings, blockLocalNetwork } };
+      }
       const started = s.jobs.start(req);
       if (req.outputDir) await s.appState.update({ lastOutputDir: req.outputDir }).catch(() => undefined);
       return started;

@@ -65,7 +65,7 @@ function previousManifest(paths: string[]): Manifest {
 }
 
 describe('runJob (download)', () => {
-  it('mirrors, writes manifest and report, clears blobs, verifies', async () => {
+  it('mirrors, writes manifest and report, keeps only what a retry needs, verifies', async () => {
     const out = await tmp();
     const { result, events } = await go({ outputDir: out });
     expect(result.status).toBe('done_with_errors');
@@ -75,7 +75,8 @@ describe('runJob (download)', () => {
     const manifest = JSON.parse(await fs.readFile(path.join(out, '_trawler', 'manifest.json'), 'utf8'));
     expect(manifest.basePath).toBe('/s/');
     expect(manifest.errors).toHaveLength(1);
-    await expect(fs.stat(path.join(out, '_trawler', 'blobs'))).rejects.toBeDefined();
+    // one image failed: only the originals of the two pages stay, for Retry failed
+    expect(await fs.readdir(path.join(out, '_trawler', 'blobs'))).toHaveLength(2);
     expect(result.verify).toEqual({ pagesChecked: 2, pagesOk: 2, missing: [] });
     expect(events.filter((e) => e.type === 'phase').map((e) => (e as { phase: string }).phase)).toEqual([
       'crawling',

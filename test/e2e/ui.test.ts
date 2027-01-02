@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, it, expect } from 'vitest';
-import { startFixtureServer, type FixtureServer } from '../helpers/fixture-server';
+import { PNG_1X1, startFixtureServer, type FixtureServer, type Routes } from '../helpers/fixture-server';
 import { makeTmpDir } from '../helpers/tmp';
 import { cdnSite, staticSite } from '../fixtures/static-site';
 import { launchApp, type AppRun } from './launch';
@@ -86,6 +86,56 @@ describe('Trawler UI (real Electron)', () => {
       }
       await fs.access(path.join(out, '_trawler', 'report.json'));
     });
+  });
+
+  it('retries the failed files, and offers Resume after the app was killed', async () => {
+    const page = (body: string, delayMs = 0) => ({ type: 'text/html', body: `<!doctype html><html><body>${body}</body></html>`, delayMs });
+    const routes: Routes = { '/r/': page('<img src="a.png"><a href="b.html">b</a>'), '/r/b.html': page('b') };
+    const flaky = await startFixtureServer(() => routes);
+    const profile = await makeTmpDir('e2e-profile');
+    const out = await makeTmpDir('e2e-out');
+    await fs.writeFile(path.join(profile, 'settings.json'), JSON.stringify({ mode: 'static', respectRobotsTxt: false, retries: 0 }));
+    await fs.writeFile(path.join(profile, 'app-state.json'), JSON.stringify({ legalNoteAccepted: true, lastOutputDir: out }));
+    const download = async (run: AppRun): Promise<void> => {
+      await run.page.getByLabel('Template URL').fill(`${flaky.url}/r/`);
+      await run.page.getByRole('button', { name: 'Download', exact: true }).click();
+    };
+    try {
+      let run = await launchApp(profile);
+      try {
+        await download(run);
+        await run.page.getByRole('heading', { name: 'Done with errors' }).waitFor({ timeout: 60000 });
+        routes['/r/a.png'] = { type: 'image/png', body: PNG_1X1 };
+        const from = flaky.requests.length;
+        await run.page.getByRole('button', { name: 'Retry failed (1)' }).click();
+        await run.page.getByRole('heading', { name: 'Done', exact: true }).waitFor({ timeout: 60000 });
+        expect(flaky.requests.slice(from)).toEqual(['/r/a.png']);
+        expect(await run.page.getByRole('button', { name: /Retry failed|Resume/ }).count()).toBe(0);
+        await run.page.getByRole('button', { name: 'New download' }).click();
+        expect(await run.page.getByRole('button', { name: /Retry failed|Resume/ }).count()).toBe(0);
+
+        routes['/r/b.html'] = page('b', 20000);
+        await download(run);
+        await run.page.getByRole('button', { name: 'Overwrite' }).click();
+        await expect.poll(() => flaky.requests.at(-1), { timeout: 30000 }).toBe('/r/b.html');
+      } finally {
+        run.app.process().kill('SIGKILL');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000)); // the profile lock of the dead process
+      routes['/r/b.html'] = page('b');
+      run = await launchApp(profile);
+      try {
+        const row = run.page.getByRole('list', { name: 'Recent jobs' }).getByRole('listitem').first();
+        await row.getByText('interrupted').waitFor({ timeout: 30000 });
+        await row.getByRole('button', { name: 'Resume' }).click();
+        await run.page.getByRole('heading', { name: 'Done', exact: true }).waitFor({ timeout: 60000 });
+        expect(await fs.readFile(path.join(out, 'index.html'), 'utf8')).toContain('href="b.html"');
+      } finally {
+        await run.app.close();
+      }
+    } finally {
+      await flaky.close();
+    }
   });
 
   it('saves settings and the accent, and keeps them across a restart', async () => {

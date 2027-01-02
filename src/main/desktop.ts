@@ -5,6 +5,7 @@ import { IPC_EVENTS } from '../shared/ipc';
 import { AppSessions } from './app-sessions';
 import { AppStateStore } from './app-state-store';
 import { HistoryStore } from './history-store';
+import { InterruptedJob } from './interrupted-job';
 import { registerIpc, sendTo } from './ipc';
 import { createHandlers } from './ipc-handlers';
 import { JobManager } from './job-manager';
@@ -56,6 +57,10 @@ export async function startDesktopApp(): Promise<void> {
   const [settingsSnapshot, historyWarnings] = await Promise.all([settings.load(), history.load(), appState.load()]);
   const startupWarnings = [...(profile.warning ? [profile.warning] : []), ...settingsSnapshot.warnings, ...historyWarnings, ...appState.loadWarnings()];
 
+  const interrupted = new InterruptedJob(InterruptedJob.fileIn(userData));
+  const left = await interrupted.recover().catch(() => undefined);
+  if (left) await history.add(left, settings.get().historySize).catch(() => undefined);
+
   const sessions = new AppSessions();
   const send = (channel: string, payload: unknown): void => sendTo(mainWindow?.webContents, channel, payload);
   const jobs = new JobManager({
@@ -66,6 +71,8 @@ export async function startDesktopApp(): Promise<void> {
       return createElectronPorts(s, seedUrl, sessions);
     },
     record: (entry) => history.add(entry, settings.get().historySize),
+    onStarting: (job) => interrupted.remember(job),
+    onEnded: () => interrupted.forget(),
     onEvent: (msg) => send(IPC_EVENTS.jobEvent, msg),
     onFinished: (msg) => send(IPC_EVENTS.jobFinished, msg),
   });

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -64,6 +65,25 @@ export class BlobStore {
 
   pathOf(id: string): string {
     return path.join(this.dir, id);
+  }
+
+  /** Copies a file into the store and returns its blob id. */
+  async importFile(file: string): Promise<string> {
+    const writer = this.createWriter();
+    try {
+      for await (const chunk of createReadStream(file)) await writer.write(chunk as Buffer);
+      return await writer.finish();
+    } catch (err) {
+      await writer.abort();
+      throw err;
+    }
+  }
+
+  /** Deletes every body that is not in `keep`. */
+  async prune(keep: ReadonlySet<string>): Promise<void> {
+    for (const name of await fs.readdir(this.dir)) {
+      if (!keep.has(name)) await fs.rm(path.join(this.dir, name), { force: true });
+    }
   }
 
   async clear(): Promise<void> {

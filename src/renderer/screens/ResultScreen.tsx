@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { errorText } from '../api';
 import { useApp } from '../state/AppProvider';
-import { formatBytes } from '../state/format';
+import { formatBytes, resumeLabel } from '../state/format';
 
 const HEADINGS = { done: 'Done', done_with_errors: 'Done with errors', cancelled: 'Cancelled', failed: 'Failed' } as const;
 /** Most missing files listed; the report has all of them. */
@@ -9,7 +9,7 @@ const MISSING_SHOWN = 50;
 
 /** How a job ended. For a download that left a folder: summary, errors, verification, preview, folder and report. */
 export function ResultScreen() {
-  const { model, api, dispatch } = useApp();
+  const { model, api, dispatch, startJob } = useApp();
   const { result } = model.finished!;
   const errors = model.finishedErrors;
   const [actionError, setActionError] = useState('');
@@ -17,6 +17,7 @@ export function ResultScreen() {
   const dir = result.outputDir;
   const hasCopy = result.kind === 'download' && Boolean(dir);
   const verify = result.verify;
+  const resume = dir ? result.resume : undefined;
 
   async function act(task: () => Promise<unknown>): Promise<void> {
     setActionError('');
@@ -99,6 +100,15 @@ export function ResultScreen() {
         </div>
       )}
       <div className="actions">
+        {resume && (
+          <button
+            type="button"
+            className="btn go"
+            onClick={() => void act(() => startJob({ kind: 'download', seedUrl: resume.seedUrl, outputDir: dir!, resumeId: resume.id }))}
+          >
+            {resumeLabel(result.status, c.errors)}
+          </button>
+        )}
         {hasCopy && (
           <>
             <button

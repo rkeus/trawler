@@ -60,6 +60,24 @@ function harness(over: Partial<JobManagerDeps> = {}) {
 const seed = () => `${site.url}/html/index.html`;
 
 describe('JobManager', () => {
+  it('reports a job before it runs and after it is recorded, and passes the resume offer to the history', async () => {
+    const order: string[] = [];
+    const h = harness({
+      onStarting: async (job) => void order.push(`start ${job.request.kind}`),
+      record: async (entry) => {
+        order.push(`record ${entry.resume?.seedUrl}`);
+        return entry;
+      },
+      onEnded: async () => void order.push('end'),
+    });
+    const out = await makeTmpDir('jm');
+    const a = h.manager.start({ kind: 'download', seedUrl: seed(), outputDir: out });
+    const msg = await h.done(a.jobId);
+    expect(order).toEqual(['start download', `record ${seed()}`, 'end']);
+    const again = h.manager.start({ kind: 'download', seedUrl: seed(), outputDir: out, resumeId: msg.result.resume!.id });
+    expect((await h.done(again.jobId)).result).toMatchObject({ status: 'done_with_errors', resume: msg.result.resume });
+  });
+
   it('keeps the last finished job until the next one starts', async () => {
     const h = harness();
     expect(h.manager.lastFinished()).toBeUndefined();

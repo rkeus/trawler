@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { UrlMapper, computeRootPath, isHtmlContentType, rewriteCss, rewriteHtml } from '../core';
 import type { Settings } from '../shared/settings';
 import type { BlobStore } from './blob-store';
+import type { PlacedEntry, ResumeStore } from './resume-store';
 import type { CrawlRecord, CrawlResult } from './crawl';
 import { rewriteJsAbsoluteUrls } from './rewrite-js';
 import { decodeBody, encodeBody } from './text';
@@ -17,12 +19,18 @@ export interface FinalizeOptions {
   progress?: FinalizeProgress;
   /** overwrite only: lowercased paths of the previous mirror; such a file may block a directory the new mirror needs */
   previousPaths?: ReadonlySet<string>;
+  /** saves what was written where, so a later run can continue and can tell which files the user changed */
+  resume?: ResumeStore;
+  /** lowercased paths of files the user changed since an earlier run wrote them: never overwritten */
+  edited?: ReadonlySet<string>;
 }
 
 export interface FinalizeResult {
   /** server path that maps to the output root, e.g. "/html/" (manifest basePath) */
   rootPath: string;
   files: PlacedFile[];
+  /** files of this copy that were kept because the user changed them */
+  keptEdited: string[];
 }
 
 /** Caller-owned progress, so a failure mid-finalize can still record what was placed. */
@@ -63,6 +71,11 @@ function diskProbe(outputDir: string, previous: ReadonlySet<string> | undefined)
     cache.set(rel, kind);
     return kind;
   };
+}
+
+/** Bodies that are changed on their way into the copy: only the blob store has their original. */
+export function isRewritten(r: Pick<CrawlRecord, 'kind' | 'contentType'>, settings: Settings): boolean {
+  return isHtmlContentType(r.contentType) || r.kind === 'css' || (r.kind === 'js' && settings.rewriteJsAbsoluteUrls);
 }
 
 /** "/a/" for "/a/index.html" (no query); undefined for any other URL. */
@@ -111,6 +124,9 @@ export async function finalize(opts: FinalizeOptions): Promise<FinalizeResult> {
   );
   if (opts.progress) opts.progress.rootPath = rootPath;
   const mapper = new UrlMapper({ origin: crawl.scope.origin, rootPath, onDisk: diskProbe(outputDir, opts.previousPaths) });
+  // files of an earlier run keep their names: they choose first
+  const before = new Map<string, PlacedEntry>([...(opts.resume?.journal.placed.values() ?? [])].map((p) => [p.url, p]));
+  for (const r of ok) if (before.has(r.finalUrl)) mapper.map(r.finalUrl, r.contentType);
   for (const r of ok) mapper.map(r.finalUrl, r.contentType);
   const aliases = [...folded, ...[...crawl.aliases].map(([from, to]) => [from, folded.get(to) ?? to] as const)];
   for (const [from, to] of aliases) mapper.alias(from, to);
@@ -120,25 +136,20 @@ export async function finalize(opts: FinalizeOptions): Promise<FinalizeResult> {
   const aliasesByTarget = new Map<string, string[]>();
   for (const [from, to] of aliases) aliasesByTarget.set(to, [...(aliasesByTarget.get(to) ?? []), from]);
 
+  const targetOf = (r: CrawlRecord): string => path.join(outputDir, ...mapper.get(r.finalUrl)!.split('/'));
+  // a file that moves is copied aside first: another file may be written over its old place
+  for (const r of ok) {
+    if (!r.placedFile || path.resolve(r.placedFile) === path.resolve(targetOf(r))) continue;
+    r.blobId = await blobStore.importFile(r.placedFile);
+    delete r.placedFile;
+  }
+
   const files: PlacedFile[] = opts.progress?.files ?? [];
+  const keptEdited: string[] = [];
   for (const r of ok) {
     const local = mapper.get(r.finalUrl)!;
-    const target = path.join(outputDir, ...local.split('/'));
-    if (opts.previousPaths) await clearClashingPreviousFiles(outputDir, local, opts.previousPaths);
-    await fs.mkdir(path.dirname(target), { recursive: true });
-
-    if (isHtmlContentType(r.contentType) || r.kind === 'css' || (r.kind === 'js' && settings.rewriteJsAbsoluteUrls)) {
-      const { text, encoding } = decodeBody(await blobStore.get(r.blobId!), r.contentType);
-      let out: string;
-      if (isHtmlContentType(r.contentType)) out = rewriteHtml(text, r.finalUrl, local, resolveLocal, { resolveLocalDir });
-      else if (r.kind === 'css') out = rewriteCss(text, r.finalUrl, local, resolveLocal);
-      else out = rewriteJsAbsoluteUrls(text, resolveLocal, isSameHost, rootPath);
-      await fs.writeFile(target, encodeBody(out, encoding));
-    } else {
-      await fs.copyFile(blobStore.pathOf(r.blobId!), target);
-    }
-
-    files.push({
+    const target = targetOf(r);
+    const entry: PlacedFile = {
       url: r.finalUrl,
       aliases: aliasesByTarget.get(r.finalUrl) ?? [],
       path: local,
@@ -146,7 +157,33 @@ export async function finalize(opts: FinalizeOptions): Promise<FinalizeResult> {
       contentType: r.contentType,
       bytes: r.bytes,
       kind: r.kind,
-    });
+    };
+    const isEdited = opts.edited?.has(local.toLowerCase()) === true;
+    if (isEdited) keptEdited.push(local);
+    if (isEdited || r.placedFile) {
+      files.push(entry); // already in its place
+      continue;
+    }
+    if (opts.previousPaths) await clearClashingPreviousFiles(outputDir, local, opts.previousPaths);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+
+    await opts.resume?.append({ t: 'placing', path: local });
+    let sha1 = r.blobId!;
+    if (isRewritten(r, settings)) {
+      const { text, encoding } = decodeBody(await blobStore.get(r.blobId!), r.contentType);
+      let out: string;
+      if (isHtmlContentType(r.contentType)) out = rewriteHtml(text, r.finalUrl, local, resolveLocal, { resolveLocalDir });
+      else if (r.kind === 'css') out = rewriteCss(text, r.finalUrl, local, resolveLocal);
+      else out = rewriteJsAbsoluteUrls(text, resolveLocal, isSameHost, rootPath);
+      const body = encodeBody(out, encoding);
+      sha1 = createHash('sha1').update(body).digest('hex');
+      await fs.writeFile(target, body);
+    } else {
+      await fs.copyFile(blobStore.pathOf(r.blobId!), target);
+    }
+
+    await opts.resume?.append({ t: 'placed', path: local, url: r.finalUrl, sha1 });
+    files.push(entry);
   }
-  return { rootPath, files };
+  return { rootPath, files, keptEdited };
 }

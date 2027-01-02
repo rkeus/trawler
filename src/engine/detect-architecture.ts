@@ -3,7 +3,7 @@ import type { Settings } from '../shared/settings';
 import type { Detection } from '../shared/types';
 import type { ResolvedSeed } from './crawl';
 import { decodeBody } from './text';
-import type { CaptureResult, Capturer } from './types';
+import type { CaptureResult, Capturer, FetchedResource } from './types';
 
 export interface ArchitectureResult {
   detection: Detection;
@@ -13,7 +13,7 @@ export interface ArchitectureResult {
 
 /** Renders the start page and compares it with the raw HTML (spec §4.2). */
 export async function detectArchitecture(
-  seed: ResolvedSeed,
+  seed: ResolvedSeed & { response: FetchedResource },
   capturer: Capturer,
   settings: Settings,
   signal: AbortSignal,
