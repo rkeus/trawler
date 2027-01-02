@@ -39,11 +39,14 @@ export async function launchApp(userDataDir: string, appDir: string = ROOT): Pro
   return attach(app);
 }
 
+const UNPACKED_EXE = process.platform === 'linux' ? ['linux-unpacked', 'trawler'] : ['win-unpacked', 'Trawler.exe'];
+
 /**
- * The packaged app: release/win-unpacked/Trawler.exe from `npm run pack`, or the exe named by TRAWLER_EXE.
- * The installed or unpacked Trawler.exe only; the portable exe is an installer stub that Playwright cannot attach to.
+ * The packaged app from `npm run pack` (release/win-unpacked/Trawler.exe, on Linux release/linux-unpacked/trawler),
+ * or the executable named by TRAWLER_EXE. The installed or unpacked app only: the Windows portable exe is an
+ * installer stub that Playwright cannot attach to.
  */
-export const PACKAGED_EXE = process.env.TRAWLER_EXE ?? path.join(ROOT, 'release', 'win-unpacked', 'Trawler.exe');
+export const PACKAGED_EXE = process.env.TRAWLER_EXE ?? path.join(ROOT, 'release', ...UNPACKED_EXE);
 
 /** Starts the packaged app (no source tree involved) with its own profile folder; undefined leaves TRAWLER_USER_DATA unset. */
 export async function launchPackaged(userDataDir: string | undefined, extraEnv?: Record<string, string>): Promise<AppRun> {

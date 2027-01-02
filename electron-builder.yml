@@ -39,3 +39,21 @@ nsis:
   artifactName: "Trawler-Setup-${version}.${ext}"
 portable:
   artifactName: "Trawler-${version}-portable.${ext}"
+# the current AppImage runtime is static: it does not need libfuse2, which newer distributions no longer install
+toolsets:
+  appimage: "1.0.3"
+linux:
+  target:
+    - target: deb
+      arch: [x64]
+    - target: AppImage
+      arch: [x64]
+  icon: build/icon.png
+  category: Development
+  maintainer: RKEUS <rkeus@users.noreply.github.com>
+  # names the .desktop file after desktopName in package.json, so the running window is matched to its launcher icon
+  syncDesktopName: true
+deb:
+  artifactName: "trawler_${version}_${arch}.${ext}"
+appImage:
+  artifactName: "Trawler-${version}.${ext}"

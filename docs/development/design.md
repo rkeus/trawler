@@ -35,7 +35,7 @@ Trawler is intended for templates the user owns a license for, free/open templat
 | Shell | Electron |
 | Language | TypeScript (strict) |
 | Build | `esbuild` for the main process and the preload; Vite for the React renderer |
-| Packaging | `electron-builder`: NSIS installer (per-user) and portable `.exe`, Windows x64, unsigned |
+| Packaging | `electron-builder`, x64, unsigned: NSIS installer (per-user) and portable `.exe` for Windows; `.deb` and AppImage for Linux |
 | UI | React (renderer process) |
 | HTML parsing | `parse5` (via `cheerio` for querying) |
 | CSS parsing | `postcss` + `postcss-value-parser` |
@@ -150,7 +150,7 @@ Every module except `job`, `js-capture`, `verifier` and `preview-server` is a pu
 - **Network folders** (UNC and device paths) are not supported. The folder dialog refuses them at once, and every command rejects them.
 - **Emptying the sessions has a time limit** (sessionResetTimeoutMs). When it passes, the job starts anyway and the app writes a line to stderr. A clean-up that outlived the limit is waited for (again within the limit) before the next job's clean-up starts.
 - **Startup problems are visible.** A damaged store file that was moved aside shows as a notice on the Start screen (AppInfo.startupWarnings). If the app cannot start at all, it shows an error dialog before it exits.
-- **Packaged builds.** The app is packed into `app.asar` (`out/` + `package.json`; the main bundle inlines its libraries, no `node_modules` ships). The profile lives in `%APPDATA%\Trawler`; the portable build uses a `TrawlerData` folder next to the `.exe`; `TRAWLER_USER_DATA` overrides both.
+- **Packaged builds.** The app is packed into `app.asar` (`out/` + `package.json`; the main bundle inlines its libraries, no `node_modules` ships). The profile lives in `%APPDATA%\Trawler` (Linux: `~/.config/Trawler`); the portable build uses a `TrawlerData` folder next to the `.exe`; `TRAWLER_USER_DATA` overrides both.
 - **Windows logoff or shutdown** (session-end) runs the same shutdown as quitting: the running job is cancelled and writes its partial manifest. Windows may end the process before that finishes, so this is best effort.
 
 ## 4. Data flow
@@ -480,6 +480,7 @@ Every setting has a default. Only values that differ from the defaults are saved
 - The preview server binds only to `127.0.0.1`.
 - The renderer UI runs with `contextIsolation` and a minimal preload exposing only the typed IPC API.
 - Content Security Policy on the UI.
+- **Linux sandbox:** the `.deb` installs an AppArmor profile so the Chromium sandbox works on Ubuntu 24.04 and newer. The AppImage cannot, so its launcher falls back to `--no-sandbox` where unprivileged user namespaces are blocked. The `.deb` is the recommended package.
 - Electron fuses of the packaged exe (`electronFuses` in `electron-builder.yml`): it cannot run as plain Node (`runAsNode` and `NODE_OPTIONS` are off), it loads only from `app.asar` with integrity validation, and cookie encryption is on. The inspect switch stays on because the packaged E2E (Playwright) needs it, and `file:` privileges stay on because the UI loads its module scripts from `file:`.
 - Implemented by `src/main/job-session.ts`:
   - each job uses `session.fromPartition('trawler-<uuid>')`, an in-memory partition
@@ -533,5 +534,5 @@ Every setting has a default. Only values that differ from the defaults are saved
 - Page selection with checkboxes before download.
 - Interaction scripts (click and hover recording) to capture interaction-loaded assets.
 - Resuming an interrupted download.
-- macOS and Linux builds. The code stays cross-platform, but only Windows is packaged and tested initially.
+- macOS builds. The code stays cross-platform, but only Windows and Linux are packaged.
 - Unminify or beautify passes.

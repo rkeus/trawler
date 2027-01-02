@@ -2,6 +2,8 @@
   "name": "trawler",
   "version": "0.1.0",
   "description": "Desktop website/template downloader that detects static vs JS-rendered sites and mirrors them locally",
+  "homepage": "https://github.com/rkeus/trawler",
+  "desktopName": "trawler.desktop",
   "private": true,
   "type": "module",
   "main": "out/main/index.cjs",

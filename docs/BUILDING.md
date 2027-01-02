@@ -11,6 +11,15 @@
 
 If you call `electron .` directly, do both yourself, or write `--url=<url>`.
 
+`node_modules` holds the Electron build of one system. When you switch between Windows and Linux in the same folder, delete it and run `npm install` again.
+
+**Linux: "The SUID sandbox helper binary was found, but is not configured correctly".** Ubuntu 24.04 and newer block the browser sandbox for apps without an AppArmor profile. This also affects `release/linux-unpacked`. Give Electron's helper the rights it asks for, once after each install:
+
+    sudo chown root:root node_modules/electron/dist/chrome-sandbox
+    sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+
+Do not work around it with `--no-sandbox`: Trawler opens pages you do not control.
+
 ## Tests
 
     npm test                # unit + Node integration
@@ -19,7 +28,11 @@ If you call `electron .` directly, do both yourself, or write `--url=<url>`.
     npm run test:e2e        # UI end-to-end tests
     npm run test:packaged   # E2E against the packaged app (builds it first)
 
-## Windows app
+## Packages
+
+`npm run pack` and `npm run dist` build for the system they run on.
+
+### Windows
 
     npm run pack
     npm run dist
@@ -34,6 +47,21 @@ The portable exe keeps its settings, history and app state in a `TrawlerData` fo
 The build is not code-signed: Windows SmartScreen shows a warning the first time ("More info" then "Run anyway"). Signing needs a certificate.
 
 The installer checks for a running app with `tasklist` (`build/installer.nsh`), not the stock PowerShell/WMI query, which can freeze the installer for minutes on some machines.
+
+### Linux
+
+- `npm run pack`: unpacked app in `release/linux-unpacked/` (used by the packaged E2E).
+- `npm run dist`: `release/trawler_<version>_amd64.deb` and `release/Trawler-<version>.AppImage`, both x64.
+
+The `.deb` installs to `/opt/Trawler`, adds the `trawler` command and a menu entry, and on Ubuntu 24.04 and newer an AppArmor profile that lets the browser sandbox work.
+
+The AppImage does not need `libfuse2`. It cannot install an AppArmor profile, so where the system blocks unprivileged user namespaces its launcher adds `--no-sandbox` by itself. Prefer the `.deb` there.
+
+Settings, history and app state are in `~/.config/Trawler`. `TRAWLER_USER_DATA=<folder>` overrides it.
+
+`desktopName` in `package.json` must match the installed `.desktop` file, or the running window is not linked to its launcher icon.
+
+### Version
 
 Bumping the version: change `version` in `package.json` **and** `TRAWLER_VERSION` in `src/engine/version.ts` (a test checks they match).
 
