@@ -488,6 +488,7 @@ Every setting has a default. Only values that differ from the defaults are saved
   - downloads are cancelled
 - Capture windows also block cross-origin navigations (`will-navigate`) and popups.
 - Verification uses its own clean session.
+- A job waits until both sessions have loaded their proxy settings (at most `requestTimeoutMs`). Chromium loads them in the background, and an earlier request would bypass the proxy.
 - **Local network** (`blockLocalNetwork`, `src/main/network-guard.ts`): when the start URL is public, the crawl and verification sessions cancel every request, redirect and WebSocket to a loopback, private or link-local address, by IP or by what the host name resolves to. The preview server is exempt during verification. Blocked references are skipped with a warning.
   - Limits: names resolved by a proxy cannot be checked, WebRTC is not covered, and a DNS answer could still change between the check and the connection. The user's own browser (Open preview) is not covered.
 - Without a configured user agent, sessions use Chromium's own: the `Electron/…` and app tokens are removed.

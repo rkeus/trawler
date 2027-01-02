@@ -7,6 +7,7 @@ import { createChallengeSolver } from './challenge-solver';
 import { createJobSession } from './job-session';
 import { guardLocalNetwork } from './network-guard';
 import { createSessionFetch } from './session-fetch';
+import { withTimeout } from './with-timeout';
 
 export interface ElectronPorts {
   ports: JobPorts;
@@ -15,12 +16,25 @@ export interface ElectronPorts {
 }
 
 /**
+ * A new session loads its proxy settings in the background, and a request sent before that goes out without the
+ * proxy. Resolving a proxy waits for them. A slow answer (e.g. a proxy script) only delays the start up to `timeoutMs`.
+ */
+async function proxyReady(sessions: Session[], url: string, timeoutMs: number): Promise<void> {
+  await withTimeout(Promise.allSettled(sessions.map((s) => s.resolveProxy(url))), timeoutMs);
+}
+
+/**
  * Wires the engine to Electron for one job: session requests, renderer, challenge solver and browser verifier.
  * `sessions`: reusable sessions (desktop app, already reset); without them each call creates fresh ones (CLI).
  */
-export function createElectronPorts(settings: Settings, seedUrl: string, sessions?: { job: Session; verify: Session }): ElectronPorts {
+export async function createElectronPorts(
+  settings: Settings,
+  seedUrl: string,
+  sessions?: { job: Session; verify: Session },
+): Promise<ElectronPorts> {
   const jobSession = sessions?.job ?? createJobSession(settings.userAgent || undefined);
   const verifySession = sessions?.verify ?? createJobSession(); // the local copy is checked in a clean session
+  await proxyReady([jobSession, verifySession], seedUrl, settings.requestTimeoutMs);
   const guardSeed = settings.blockLocalNetwork ? seedUrl : undefined;
   guardLocalNetwork(jobSession, guardSeed);
   // the copy's scripts run during the verification too; only its own preview server is local

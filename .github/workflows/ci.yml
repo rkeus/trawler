@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: node node_modules/electron/install.js
+      # Ubuntu blocks the browser sandbox for apps without an AppArmor profile; allow it on this throwaway machine
+      - if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: runner.os == 'Windows'
+        run: npm run test:electron
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a npm run test:electron
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a npm run test:packaged
