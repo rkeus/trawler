@@ -22,6 +22,7 @@ Trawler is a desktop app that mirrors a website template, static or built by Jav
 - **Polite to servers.** Adjustable parallelism and delay, `Retry-After` backoff on rate limits, `robots.txt` respected by default.
 - **Keeps your network private.** A public site cannot make Trawler reach your computer, router or other local addresses (local start URLs still work).
 - **Handles bot-protection pages** that a normal browser can pass, using a hidden browser window in the same session.
+- **Retry and resume.** After errors, *Retry failed* requests only what is missing. After Cancel, a crash or a power cut, *Resume* continues without downloading finished files again. Files you changed are never overwritten.
 - **Recent list and repeat.** Run a past job again with the same settings, open its folder or preview it.
 - **Everything is a setting.** Depth, page limit, timeouts, user agent, excludes and more, each with a safe default.
 - **Headless mode** for scripts, with JSON progress events and exit codes.
@@ -59,7 +60,7 @@ npm start -- --trawler-cli --url https://example.com/template/ --out ./mirror
 npm start -- --trawler-cli --kind analyze --url https://example.com/template/
 ```
 
-Options: `--kind download|analyze`, `--mode auto|static|js`, `--policy overwrite|merge|fail`, `--settings '<json>'`. Progress goes to stderr as JSON lines; the result is one line starting with `TRAWLER_RESULT `. Exit codes: `0` done, `1` failed, `2` cancelled, `64` bad arguments. More in [docs/BUILDING.md](docs/BUILDING.md).
+Options: `--kind download|analyze`, `--mode auto|static|js`, `--policy overwrite|merge|fail`, `--settings '<json>'`. `--resume --out <folder>` continues an unfinished download or retries its failed files. Progress goes to stderr as JSON lines; the result is one line starting with `TRAWLER_RESULT `. Exit codes: `0` done, `1` failed, `2` cancelled, `64` bad arguments. More in [docs/BUILDING.md](docs/BUILDING.md).
 
 ## Development
 

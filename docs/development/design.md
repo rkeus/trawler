@@ -314,7 +314,16 @@ Mapping and rewriting run after all downloads finish, because the full URL→pat
   - `fail` refuses a non-empty folder.
   - The engine never resolves `ask` itself. Unresolved, it fails with "The output folder is not empty".
   - Previous files that cannot be removed under `overwrite` (locked, or now a directory) produce a warning and stay tracked. They never fail the job.
-- While fetching, bodies are stored content-addressed in `<output>/_trawler/blobs/<sha1>`. The local root and final paths are only known once everything is fetched, so final placement (move, plus rewrite for HTML/CSS) happens in the finalize step. Blobs are deleted after a successful finalize.
+- While fetching, bodies are stored content-addressed in `<output>/_trawler/blobs/<sha1>`. The local root and final paths are only known once everything is fetched, so final placement (move, plus rewrite for HTML/CSS) happens in the finalize step. Blobs are deleted at the end of a job, except the originals that a retry needs (see Resume data).
+- **Resume data** (`keepResumeData`, `src/engine/resume-store.ts`), for "Retry failed" and "Resume":
+  - `_trawler/resume/state.json` holds the start URL, mode, detection, settings, folder policy and the previous mirror's file list. `_trawler/resume/journal.jsonl` gets one line per finished or failed URL (with its redirects and links), the text of `robots.txt`, and a line before and after each file is placed. The last line about a URL or path wins; damaged lines are ignored.
+  - After placing, only original bodies that were rewritten (HTML, CSS, rewritten JS) stay in `_trawler/blobs/`. Other files are reused from the copy. A body is used only if its SHA-1 matches.
+  - A resumed job takes over every saved URL first, then queues the failed ones, then follows the saved links. Saved URLs are never requested again, and pages keep their places in `maxPages`. It runs with the settings, mode and folder policy of the first run.
+  - A placed file whose SHA-1 differs from what Trawler wrote was changed by the user: it is kept, with a warning. Files keep their names; when the copy's root moves, they move with it.
+  - A download that ends without errors deletes its resume data. A new download replaces it after its start URL has loaded.
+  - The data is checked like any input: paths must stay inside the output folder. In the desktop app it cannot turn off `blockLocalNetwork`.
+  - The app keeps the running download in `userData/running-job.json`. When that file is still there at startup, the job appears in Recent as "interrupted".
+  - Limits: a site that changed in between gives a mix of old and new files; files found missing only by the verification are not retried; a changed page keeps its online links.
 - `_trawler/manifest.json`:
 
 ```json
@@ -431,6 +440,7 @@ Every setting has a default. Only values that differ from the defaults are saved
 | `excludePatterns` | `[]` | regex list, matched against the full URL |
 | `extraSeeds` | `[]` | additional start URLs |
 | `rewriteJsAbsoluteUrls` | `false` | |
+| `keepResumeData` | `true` | keep what an unfinished download needs to continue or to retry its failed files |
 | `nonEmptyFolder` | `ask` | `ask` / `overwrite` / `merge` / `fail` |
 | `verifyAfterDownload` | `true` | |
 | `detection.thresholds` | `{ static: 0.3, js: 0.6 }` | advanced |
@@ -534,6 +544,5 @@ Every setting has a default. Only values that differ from the defaults are saved
 ## 10. Out of scope / future
 - Page selection with checkboxes before download.
 - Interaction scripts (click and hover recording) to capture interaction-loaded assets.
-- Resuming an interrupted download.
 - macOS builds. The code stays cross-platform, but only Windows and Linux are packaged.
 - Unminify or beautify passes.

@@ -76,6 +76,8 @@ Options:
 - `--policy overwrite|merge|fail`, for a non-empty output folder
 - `--settings '<json>'`: any settings from the design, e.g. `'{"maxPages":50}'`
 
+`npm start -- --trawler-cli --resume --out ./mirror` continues an unfinished download, or retries the files that failed. It takes the URL and the options of the first run from the folder, so no other option is allowed.
+
 Progress events go to stderr as JSON lines. The final result goes to stdout as one line starting with `TRAWLER_RESULT `.
 
 Exit codes:
