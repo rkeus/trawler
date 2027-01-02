@@ -123,7 +123,9 @@ describe('Electron runtime edge cases', () => {
     });
 
     it('reaches it when the block is switched off', async () => {
-      expect((await publicSite('js', { blockLocalNetwork: false })).reached.sort()).toEqual([...secrets].sort());
+      const { r, reached } = await publicSite('js', { blockLocalNetwork: false });
+      expect(r.code, r.stderr).toBe(0);
+      expect(reached.sort()).toEqual([...secrets].sort());
     });
   });
 });
