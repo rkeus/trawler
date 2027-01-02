@@ -9,6 +9,7 @@ import type {
   JobResult,
   JobStatus,
   ProgressCounters,
+  ResumeOffer,
 } from '../engine';
 import type { Settings } from './settings';
 import type { Detection, Verdict } from './types';
@@ -30,13 +31,16 @@ export interface HistoryEntry {
   mode: 'static' | 'js';
   verdict?: Verdict;
   frameworks?: string[];
-  status: JobStatus;
+  /** 'interrupted': Trawler ended while the job was running */
+  status: JobStatus | 'interrupted';
   counters: ProgressCounters;
   /** verification summary of a download */
   verify?: { pagesChecked: number; pagesOk: number; missing: number };
   /** pages an analysis found */
   pagesFound?: number;
   error?: string;
+  /** the download can be continued, or its failed files retried */
+  resume?: ResumeOffer;
   /** the settings the job ran with; Repeat starts a job with them */
   settings: Settings;
 }
@@ -66,6 +70,8 @@ export interface StartJobRequest {
   folderPolicy?: ConcreteFolderPolicy;
   /** per-job changes on top of the saved settings (recommended settings, or a history entry's settings) */
   settings?: Record<string, unknown>;
+  /** continue this unfinished download in `outputDir`; its start URL and settings come from the folder */
+  resumeId?: string;
 }
 
 export interface StartJobResponse {

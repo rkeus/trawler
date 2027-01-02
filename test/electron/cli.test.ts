@@ -5,7 +5,7 @@ import { startFixtureServer, type FixtureServer } from '../helpers/fixture-serve
 import { makeTmpDir } from '../helpers/tmp';
 import { cdnSite, staticSite } from '../fixtures/static-site';
 import { spaLiveSite } from '../fixtures/spa-live-site';
-import { runCli } from './run-cli';
+import { killCliWhen, runCli } from './run-cli';
 
 let cdn: FixtureServer;
 let site: FixtureServer;
@@ -61,6 +61,38 @@ describe('trawler --trawler-cli (real Electron)', () => {
     expect(r.code, r.stderr).toBe(0);
     expect(r.result.analysis.detection.verdict).toBe('js');
     expect(r.result.analysis.pages).toContain(`${spa.url}/app/about`);
+  });
+
+  it('continues a download after the process was killed', async () => {
+    const pages = Array.from({ length: 12 }, (_, i) => `/k/p${i}.html`);
+    const page = (body: string, delayMs = 0) => ({ type: 'text/html', body: `<!doctype html><html><body>${body}</body></html>`, delayMs });
+    const many = await startFixtureServer(() => ({
+      '/k/': page(pages.map((p) => `<a href="${p}">x</a>`).join('')),
+      ...Object.fromEntries(pages.map((p) => [p, page(p, 150)])),
+    }));
+    try {
+      const out = await makeTmpDir('cli');
+      const settings = JSON.stringify({ retries: 0, respectRobotsTxt: false, mode: 'static', concurrency: 1 });
+      await killCliWhen(['--url', `${many.url}/k/`, '--out', out, '--settings', settings], () => many.requests.length >= 6);
+      const done = new Set(many.requests.slice(0, -1)); // the last one was in flight
+      await expect(exists(out, 'index.html')).rejects.toBeDefined(); // nothing was placed yet
+      const from = many.requests.length;
+      const r = await runCli(['--resume', '--out', out]);
+      expect(r.code, r.stderr).toBe(0);
+      expect(r.result).toMatchObject({ status: 'done', counters: { pagesDone: 13, errors: 0 } });
+      // one more may have been finished but not saved when the process died
+      const again = many.requests.slice(from).filter((u) => done.has(u) && u.startsWith('/k/p'));
+      expect(again.length).toBeLessThanOrEqual(1);
+      for (const p of pages) await expect(exists(out, path.basename(p))).resolves.toBeDefined();
+    } finally {
+      await many.close();
+    }
+  });
+
+  it('says so when there is nothing to resume', async () => {
+    const r = await runCli(['--resume', '--out', await makeTmpDir('cli')]);
+    expect(r.code).toBe(1);
+    expect(r.result.error).toContain('Use Repeat');
   });
 
   it('rejects missing arguments with exit code 64', async () => {

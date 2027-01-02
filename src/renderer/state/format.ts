@@ -54,7 +54,18 @@ export interface ResultText {
 }
 
 /** One line about how a history entry ended. */
+/** What the button that continues a download is called: after errors only the failed files are missing. */
+export function resumeLabel(status: HistoryEntry['status'], errors: number): string {
+  return status === 'done_with_errors' ? `Retry failed (${errors})` : 'Resume';
+}
+
+/** Only the newest download of a folder can continue: an older one's data was finished or replaced. */
+export function canResume(entry: HistoryEntry, newestFirst: readonly HistoryEntry[]): boolean {
+  return entry.resume !== undefined && newestFirst.find((e) => e.kind === 'download' && e.outputDir === entry.outputDir)?.id === entry.id;
+}
+
 export function describeResult(e: HistoryEntry): ResultText {
+  if (e.status === 'interrupted') return { text: 'interrupted', tone: 'warn' };
   if (e.status === 'failed') return { text: e.error ? `failed: ${e.error}` : 'failed', tone: 'err' };
   if (e.status === 'cancelled') return { text: 'cancelled', tone: 'warn' };
   if (e.kind === 'analyze') return { text: `${e.pagesFound ?? 0} pages found`, tone: 'muted' };

@@ -1,10 +1,11 @@
 import type { HistoryEntry } from '../../shared/ipc';
 import { Tag } from '../components/Tag';
-import { describeResult, displayUrl, formatWhen } from '../state/format';
+import { canResume, describeResult, displayUrl, formatWhen, resumeLabel } from '../state/format';
 
 export function RecentList({
   entries,
   busy,
+  onResume,
   onRepeat,
   onFolder,
   onPreview,
@@ -13,6 +14,7 @@ export function RecentList({
 }: {
   entries: HistoryEntry[];
   busy: boolean;
+  onResume: (entry: HistoryEntry) => void;
   onRepeat: (entry: HistoryEntry) => void;
   onFolder: (entry: HistoryEntry) => void;
   onPreview: (entry: HistoryEntry) => void;
@@ -49,6 +51,11 @@ export function RecentList({
                   <span className="m">{formatWhen(e.finishedAt)}</span>
                   <span className={result.tone === 'ok' ? 'ok' : result.tone === 'warn' ? 'wn' : result.tone === 'err' ? 'er' : 'm'}>{result.text}</span>
                   <span className="acts">
+                    {canResume(e, entries) && (
+                      <button type="button" className="btn sm go" disabled={busy} onClick={() => onResume(e)}>
+                        {resumeLabel(e.status, e.counters.errors)}
+                      </button>
+                    )}
                     <button type="button" className="btn sm" disabled={busy} onClick={() => onRepeat(e)}>
                       Repeat
                     </button>

@@ -18,7 +18,7 @@ export function useLauncher() {
     async (request: StartJobRequest): Promise<void> => {
       setError('');
       try {
-        if (request.kind === 'download' && request.outputDir && !request.folderPolicy) {
+        if (request.kind === 'download' && request.outputDir && !request.folderPolicy && !request.resumeId) {
           const policy = request.settings && 'nonEmptyFolder' in request.settings ? request.settings.nonEmptyFolder : saved.nonEmptyFolder;
           if (policy === 'ask' && (await api.inspectFolder(request.outputDir)) === 'non-empty') {
             setPending(request);

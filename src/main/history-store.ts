@@ -33,12 +33,13 @@ export function toHistoryEntry(input: HistoryInput): HistoryEntry {
       : {}),
     ...(result.analysis ? { pagesFound: result.analysis.pages.length } : {}),
     ...(result.error ? { error: result.error } : {}),
+    ...(result.resume ? { resume: { ...result.resume } } : {}),
     settings: structuredClone(settings),
   };
 }
 
 const KINDS: readonly unknown[] = ['analyze', 'download'];
-const STATUSES: readonly unknown[] = ['done', 'done_with_errors', 'cancelled', 'failed'];
+const STATUSES: readonly unknown[] = ['done', 'done_with_errors', 'cancelled', 'failed', 'interrupted'];
 const MODES: readonly unknown[] = ['static', 'js'];
 
 function readEntry(v: unknown): HistoryEntry | undefined {
@@ -46,7 +47,9 @@ function readEntry(v: unknown): HistoryEntry | undefined {
   for (const key of ['id', 'seedUrl', 'startedAt', 'finishedAt']) if (typeof v[key] !== 'string') return undefined;
   if (!KINDS.includes(v.kind) || !STATUSES.includes(v.status) || !MODES.includes(v.mode)) return undefined;
   if (!isRecord(v.counters)) return undefined;
-  return { ...(v as unknown as HistoryEntry), settings: resolveSettings(v.settings).settings };
+  const { resume, ...entry } = v as unknown as HistoryEntry;
+  const usable = isRecord(resume) && typeof resume.id === 'string' && typeof resume.seedUrl === 'string';
+  return { ...entry, ...(usable ? { resume } : {}), settings: resolveSettings(v.settings).settings };
 }
 
 /** The Recent list (userData/history.json, spec section 5): newest first, at most `historySize` entries. */

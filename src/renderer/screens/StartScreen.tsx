@@ -193,6 +193,7 @@ export function StartScreen() {
       <RecentList
         entries={model.history}
         busy={busy}
+        onResume={(e) => void launch({ kind: 'download', seedUrl: e.resume!.seedUrl, outputDir: e.outputDir!, resumeId: e.resume!.id })}
         onRepeat={repeat}
         onFolder={(e) => void guarded(() => api.openFolder(e.outputDir!))}
         onPreview={(e) =>

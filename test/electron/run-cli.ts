@@ -44,3 +44,17 @@ export function runCli(args: string[], timeoutMs = 150000, electronArgs: string[
     });
   });
 }
+
+/** Starts the CLI and kills it, without any clean-up, as soon as `ready` says so. */
+export async function killCliWhen(args: string[], ready: () => boolean): Promise<void> {
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = spawn(ELECTRON, ['.', '--', '--trawler-cli', ...args], { cwd: ROOT, env, stdio: 'ignore' });
+  const closed = new Promise<void>((resolve) => child.on('close', () => resolve()));
+  const until = Date.now() + 60000;
+  while (!ready() && child.exitCode === null && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 10));
+  const inTime = ready() && child.exitCode === null;
+  child.kill('SIGKILL');
+  await closed;
+  if (!inTime) throw new Error('the CLI ended before it could be killed');
+}

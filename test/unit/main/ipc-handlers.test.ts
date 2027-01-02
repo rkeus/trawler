@@ -1,12 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { ResumeStore } from '../../../src/engine';
 import { AppStateStore } from '../../../src/main/app-state-store';
 import { HistoryStore } from '../../../src/main/history-store';
 import { createHandlers, invokeHandler, type AppServices } from '../../../src/main/ipc-handlers';
 import { JobBusyError } from '../../../src/main/job-manager';
 import { SettingsStore } from '../../../src/main/settings-store';
 import { IPC, type StartJobRequest } from '../../../src/shared/ipc';
+import { resolveSettings } from '../../../src/shared/settings';
 import { historyEntry } from '../../helpers/history-entry';
 import { makeTmpDir } from '../../helpers/tmp';
 
@@ -61,6 +63,28 @@ describe('IPC handlers', () => {
     const { call } = await setup();
     expect(await call('nope')).toEqual({ ok: false, error: 'Unknown command: nope', code: 'unknown-command' });
     expect(await call('constructor')).toEqual({ ok: false, error: 'Unknown command: constructor', code: 'unknown-command' });
+  });
+
+  it('takes the start URL and settings of a resumed download from its folder, and keeps the local network blocked', async () => {
+    const { call, dir, started } = await setup();
+    const out = path.join(dir, 'copy');
+    const store = await ResumeStore.create(out, {
+      seedUrl: 'https://example.com/t/',
+      requested: 'https://example.com/t/',
+      start: 'https://example.com/t/',
+      startedAt: 'a',
+      mode: 'static',
+      settings: resolveSettings({ maxDepth: 2, blockLocalNetwork: false }).settings,
+      policy: 'merge',
+      previousFiles: [],
+    });
+    await store.close();
+    const request = { kind: 'download', seedUrl: 'https://other.example/', outputDir: out, resumeId: store.state.id };
+    expect(await call('startJob', request)).toMatchObject({ ok: true });
+    expect(started[0]).toMatchObject({ seedUrl: 'https://example.com/t/', resumeId: store.state.id, settings: { maxDepth: 2, blockLocalNetwork: true } });
+    expect(await call('startJob', { ...request, resumeId: 'other' })).toMatchObject({ ok: false, error: expect.stringContaining('Use Repeat') });
+    expect(await call('startJob', { ...request, outputDir: undefined })).toMatchObject({ ok: false, code: 'invalid' });
+    expect(started).toHaveLength(1);
   });
 
   it('wraps results and errors', async () => {
